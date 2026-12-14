@@ -1,4 +1,4 @@
-﻿
+
 // types.ts
 
 // Enums
@@ -134,6 +134,33 @@ export interface Package {
   price: number;
   pppoeProfile?: string;
   useTax?: boolean;
+}
+
+export interface TripayPaymentInstruction {
+  title: string;
+  steps: string[];
+}
+
+export interface TripayPaymentDetails {
+  reference: string | null;
+  merchantRef: string | null;
+  paymentSelectionType?: string;
+  paymentMethod: string | null;
+  paymentName: string;
+  customerName?: string | null;
+  amount: number;
+  feeMerchant: number;
+  feeCustomer: number;
+  totalFee: number;
+  amountReceived: number;
+  payCode: string | null;
+  payUrl: string | null;
+  checkoutUrl: string | null;
+  status: string;
+  expiredTime: number;
+  qrString: string | null;
+  qrUrl: string | null;
+  instructions: TripayPaymentInstruction[];
 }
 
 export interface Invoice {

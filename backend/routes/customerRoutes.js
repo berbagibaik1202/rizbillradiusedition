@@ -238,7 +238,11 @@ router.post('/affiliate/request-topup', async (req, res) => {
         
         await connection.commit();
         
-        res.json({ paymentUrl: tripayResponse.checkout_url });
+        res.json({
+            topupId,
+            paymentUrl: tripayResponse.checkout_url,
+            paymentDetails: tripayService.formatTransactionDetails(tripayResponse),
+        });
 
     } catch (error) {
         if (connection) await connection.rollback();
@@ -246,6 +250,42 @@ router.post('/affiliate/request-topup', async (req, res) => {
         res.status(500).json({ message: error.message || 'Failed to request top-up.' });
     } finally {
         if (connection) connection.release();
+    }
+});
+
+router.get('/affiliate/topup/:topupId/status', async (req, res) => {
+    const customerId = req.user.id;
+    const { topupId } = req.params;
+    try {
+        const [[topup]] = await pool.query(
+            'SELECT id, status, amount, tripay_reference FROM topup_requests WHERE id = ? AND customer_id = ?',
+            [topupId, customerId]
+        );
+        if (!topup) {
+            return res.status(404).json({ message: 'Permintaan top-up tidak ditemukan.' });
+        }
+
+        if (topup.status === 'paid') {
+            return res.json({ topupStatus: 'paid', paymentDetails: null });
+        }
+
+        if (!topup.tripay_reference) {
+            return res.json({ topupStatus: topup.status, paymentDetails: null });
+        }
+
+        try {
+            const tripayDetail = await tripayService.getTransactionDetail(topup.tripay_reference);
+            return res.json({
+                topupStatus: topup.status,
+                paymentDetails: tripayService.formatTransactionDetails(tripayDetail),
+            });
+        } catch (tripayErr) {
+            console.warn(`[Customer TopUp Status] Could not fetch Tripay detail for ${topup.tripay_reference}:`, tripayErr.message);
+            return res.json({ topupStatus: topup.status, paymentDetails: null });
+        }
+    } catch (error) {
+        console.error('Error checking customer top-up status:', error);
+        res.status(500).json({ message: error.message || 'Gagal memeriksa status top-up.' });
     }
 });
 

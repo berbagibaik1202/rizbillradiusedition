@@ -188,6 +188,82 @@ const createTransaction = async (invoice, customer, returnUrl, method) => {
 };
 
 /**
+ * Normalizes a Tripay transaction payload (from createTransaction or getTransactionDetail)
+ * for in-app payment display.
+ * @param {object} data - Raw Tripay `data` object.
+ * @returns {object|null}
+ */
+const formatTransactionDetails = (data) => {
+    if (!data || typeof data !== 'object') return null;
+
+    return {
+        reference: data.reference || null,
+        merchantRef: data.merchant_ref || null,
+        paymentSelectionType: data.payment_selection_type || 'static',
+        paymentMethod: data.payment_method || null,
+        paymentName: data.payment_name || data.payment_method || 'Pembayaran',
+        customerName: data.customer_name || null,
+        amount: Number(data.amount || 0),
+        feeMerchant: Number(data.fee_merchant || 0),
+        feeCustomer: Number(data.fee_customer || 0),
+        totalFee: Number(data.total_fee || 0),
+        amountReceived: Number(data.amount_received || 0),
+        payCode: data.pay_code || null,
+        payUrl: data.pay_url || null,
+        checkoutUrl: data.checkout_url || null,
+        status: String(data.status || 'UNPAID').toUpperCase(),
+        expiredTime: Number(data.expired_time || 0),
+        qrString: data.qr_string || null,
+        qrUrl: data.qr_url || null,
+        instructions: Array.isArray(data.instructions) ? data.instructions : [],
+    };
+};
+
+/**
+ * Fetches existing transaction detail from Tripay by reference.
+ * @param {string} reference - Tripay transaction reference (e.g., 'T12345...').
+ * @returns {Promise<object>} Raw Tripay transaction detail data.
+ */
+const getTransactionDetail = async (reference) => {
+    if (!reference) {
+        throw new Error('Tripay reference is required.');
+    }
+
+    const settings = await getSettings();
+    const { apiKey, sandboxMode } = settings.tripay || {};
+
+    if (!apiKey) {
+        throw new Error('Tripay service is not fully configured.');
+    }
+
+    const baseApiUrl = sandboxMode
+        ? 'https://tripay.co.id/api-sandbox/transaction/detail'
+        : 'https://tripay.co.id/api/transaction/detail';
+
+    const url = `${baseApiUrl}?reference=${encodeURIComponent(reference)}`;
+
+    const response = await fetch(url, {
+        headers: {
+            'Authorization': `Bearer ${apiKey}`,
+        },
+    });
+
+    if (!response.ok) {
+        const errorBody = await response.text();
+        console.error(`[Tripay Service] Tripay API returned non-OK status on getTransactionDetail: ${response.status} ${response.statusText}`);
+        console.error('[Tripay Service] Tripay API response body:', errorBody);
+        throw new Error(`Tripay API Error: ${response.statusText}`);
+    }
+
+    const data = await response.json();
+    if (!data.success) {
+        throw new Error(data.message || 'Gagal mengambil detail transaksi Tripay.');
+    }
+
+    return data.data;
+};
+
+/**
  * Verifies the signature of an incoming callback from Tripay.
  * @param {Buffer} rawBody - The raw request body buffer from the callback.
  * @param {string} signature - The signature from the 'x-callback-signature' header.
@@ -202,4 +278,10 @@ const verifySignature = (rawBody, signature, privateKey) => {
 };
 
 
-export default { createTransaction, verifySignature, getPaymentChannels };
+export default {
+    createTransaction,
+    getTransactionDetail,
+    formatTransactionDetails,
+    verifySignature,
+    getPaymentChannels,
+};

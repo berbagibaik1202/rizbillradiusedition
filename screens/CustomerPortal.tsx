@@ -697,7 +697,7 @@ const handleRefreshDeviceData = useCallback(async () => {
 
     switch (activeTab) {
       case 'bills':
-        return <CustomerBills invoices={invoices} settings={settings} customer={customer} customerPackage={customerPackage} />;
+        return <CustomerBills invoices={invoices} settings={settings} customer={customer} customerPackage={customerPackage} onRefresh={fetchData} />;
       case 'help':
         return (
             <CustomerHelp

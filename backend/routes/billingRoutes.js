@@ -872,11 +872,61 @@ router.post('/invoices/:id/create-payment', async (req, res) => {
         
         console.log(`[Payment] Created CLOSED payment link for Invoice ${id} with method ${method}. URL: ${tripayResponse.checkout_url}`);
         
-        // Kembalikan paymentUrl untuk WebView dan returnUrl untuk logika navigasi
-        res.json({ paymentUrl: tripayResponse.checkout_url, returnUrl: returnUrl });
+        // Kembalikan paymentUrl untuk kompatibilitas + paymentDetails untuk tampilan in-app
+        res.json({
+            paymentUrl: tripayResponse.checkout_url,
+            returnUrl: returnUrl,
+            paymentDetails: tripayService.formatTransactionDetails(tripayResponse),
+        });
         
     } catch (error) {
         console.error(`[Payment Error] Failed to create closed payment link for invoice ${req.params.id}:`, error);
+        res.status(500).json({ message: error.message || 'An internal server error occurred.' });
+    }
+});
+
+// Get active Tripay transaction details / status for an invoice (In-App Payment)
+router.get('/invoices/:id/payment-detail', async (req, res) => {
+    try {
+        const { id } = req.params;
+        const [[invoice]] = await pool.query('SELECT * FROM invoices WHERE id = ?', [id]);
+        if (!invoice) {
+            return res.status(404).json({ message: 'Invoice not found.' });
+        }
+
+        if (req.user?.role === 'customer' && String(invoice.customerId) !== String(req.user.id)) {
+            return res.status(403).json({ message: 'Forbidden: invoice does not belong to this customer.' });
+        }
+
+        if (invoice.status === 'Paid') {
+            return res.json({
+                invoiceStatus: 'Paid',
+                paymentDetails: null,
+            });
+        }
+
+        if (!invoice.tripayReference) {
+            return res.json({
+                invoiceStatus: invoice.status,
+                paymentDetails: null,
+            });
+        }
+
+        try {
+            const tripayDetail = await tripayService.getTransactionDetail(invoice.tripayReference);
+            return res.json({
+                invoiceStatus: invoice.status,
+                paymentDetails: tripayService.formatTransactionDetails(tripayDetail),
+            });
+        } catch (tripayError) {
+            console.warn(`[Payment Detail] Could not fetch Tripay detail for ref ${invoice.tripayReference}:`, tripayError.message);
+            return res.json({
+                invoiceStatus: invoice.status,
+                paymentDetails: null,
+            });
+        }
+    } catch (error) {
+        console.error(`[Payment Detail Error] Failed to get payment detail for invoice ${req.params.id}:`, error);
         res.status(500).json({ message: error.message || 'An internal server error occurred.' });
     }
 });

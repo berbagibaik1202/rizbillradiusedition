@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
-import { Invoice, ApiSettings, Customer, Package, PaymentStatus, formatRupiah, formatBillingPeriod, formatDateDisplay } from '../../types';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Invoice, ApiSettings, Customer, Package, PaymentStatus, TripayPaymentDetails, formatRupiah, formatBillingPeriod, formatDateDisplay } from '../../types';
 import Card from '../../components/common/Card';
+import TripayPaymentDetailView from '~/components/common/TripayPaymentDetailView';
 import { PaymentStatusTag } from './shared/PaymentStatusTag';
 import { fetchWithAuth } from '~/components/api';
 
@@ -18,53 +19,107 @@ interface PaymentMethodModalProps {
     onConfirm: (method: string) => void;
     channels: PaymentChannel[];
     isLoading: boolean;
+    isProcessing: boolean;
+    isLoadingExisting?: boolean;
+    paymentError?: string | null;
+    invoice: Invoice | null;
+    paymentDetails: TripayPaymentDetails | null;
+    isCheckingStatus?: boolean;
+    onCheckStatus?: () => Promise<void> | void;
+    onChangeMethod?: () => void;
 }
 
-const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({ isOpen, onClose, onConfirm, channels, isLoading }) => {
+const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
+    isOpen,
+    onClose,
+    onConfirm,
+    channels,
+    isLoading,
+    isProcessing,
+    isLoadingExisting = false,
+    paymentError,
+    invoice,
+    paymentDetails,
+    isCheckingStatus = false,
+    onCheckStatus,
+    onChangeMethod,
+}) => {
     const [selectedMethod, setSelectedMethod] = useState<string>('');
 
     useEffect(() => {
-        if (isOpen && channels.length > 0) {
+        if (isOpen && channels.length > 0 && !selectedMethod) {
             setSelectedMethod(channels[0].code);
         }
-    }, [isOpen, channels]);
+    }, [isOpen, channels, selectedMethod]);
 
     if (!isOpen) return null;
+
+    const activeChannelIcon = paymentDetails?.paymentMethod
+        ? channels.find((c) => c.code.toUpperCase() === paymentDetails.paymentMethod?.toUpperCase())?.icon_url
+        : undefined;
 
     return (
         <div className="fixed z-30 inset-0 overflow-y-auto">
             <div className="flex items-center justify-center min-h-screen p-4">
                 <div className="fixed inset-0 bg-gray-500 bg-opacity-75 dark:bg-black/80" onClick={onClose}></div>
-                <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl p-6 z-40 w-full max-w-md">
-                    <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Pilih Metode Pembayaran</h3>
-                    <div className="mt-4 space-y-3 max-h-80 overflow-y-auto">
-                        {isLoading ? (
-                            <p>Loading payment methods...</p>
-                        ) : channels.length > 0 ? (
-                            channels.map(channel => (
-                                <div key={channel.code} onClick={() => setSelectedMethod(channel.code)} className={`p-3 border-2 rounded-lg flex items-center cursor-pointer ${selectedMethod === channel.code ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/50' : 'border-gray-200 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700'}`}>
-                                    <input
-                                        type="radio"
-                                        name="payment-method"
-                                        value={channel.code}
-                                        checked={selectedMethod === channel.code}
-                                        onChange={() => setSelectedMethod(channel.code)}
-                                        className="h-4 w-4 text-blue-600 border-gray-300 focus:ring-blue-500"
-                                    />
-                                    <img src={channel.icon_url} alt={channel.name} className="h-6 w-auto mx-3 object-contain" />
-                                    <span className="text-sm font-medium text-gray-800 dark:text-gray-200">{channel.name}</span>
+                <div className="bg-white dark:bg-gray-800 rounded-xl shadow-xl p-6 z-40 w-full max-w-lg max-h-[90vh] overflow-y-auto">
+                    {isLoadingExisting ? (
+                        <div className="py-10 text-center space-y-2">
+                            <p className="text-sm text-gray-600 dark:text-gray-300">Memuat detail pembayaran...</p>
+                        </div>
+                    ) : paymentDetails ? (
+                        <TripayPaymentDetailView
+                            payment={paymentDetails}
+                            channelIconUrl={activeChannelIcon}
+                            subtitle={invoice ? `Tagihan ${invoice.id}` : 'Detail Pembayaran'}
+                            isCheckingStatus={isCheckingStatus}
+                            onCheckStatus={onCheckStatus}
+                            onChangeMethod={onChangeMethod}
+                            onClose={onClose}
+                        />
+                    ) : (
+                        <>
+                            <h3 className="text-lg font-bold text-gray-900 dark:text-gray-100">Pilih Metode Pembayaran</h3>
+                            {invoice && (
+                                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                                    Tagihan <strong>{invoice.id}</strong> • {formatRupiah(invoice.amount)}
+                                </p>
+                            )}
+                            {paymentError && (
+                                <div className="mt-3 p-3 rounded-lg bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300">
+                                    {paymentError}
                                 </div>
-                            ))
-                        ) : (
-                            <p className="text-sm text-gray-500">Tidak ada metode pembayaran yang tersedia saat ini.</p>
-                        )}
-                    </div>
-                    <div className="mt-6 flex justify-end space-x-2">
-                        <button onClick={onClose} type="button" className="px-4 py-2 bg-gray-200 dark:bg-gray-600 rounded-md text-sm font-medium">Batal</button>
-                        <button onClick={() => onConfirm(selectedMethod)} disabled={!selectedMethod || isLoading} type="button" className="px-4 py-2 bg-green-600 text-white rounded-md text-sm font-medium hover:bg-green-700 disabled:bg-gray-400">
-                            Lanjutkan Pembayaran
-                        </button>
-                    </div>
+                            )}
+                            <div className="mt-4 space-y-3 max-h-80 overflow-y-auto pr-1">
+                                {isLoading ? (
+                                    <p className="text-sm text-gray-500">Memuat metode pembayaran...</p>
+                                ) : channels.length > 0 ? (
+                                    channels.map(channel => (
+                                        <div key={channel.code} onClick={() => setSelectedMethod(channel.code)} className={`p-3 border-2 rounded-lg flex items-center cursor-pointer ${selectedMethod === channel.code ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/50' : 'border-gray-200 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700'}`}>
+                                            <input
+                                                type="radio"
+                                                name="payment-method"
+                                                value={channel.code}
+                                                checked={selectedMethod === channel.code}
+                                                onChange={() => setSelectedMethod(channel.code)}
+                                                className="h-4 w-4 text-blue-600 border-gray-300 focus:ring-blue-500"
+                                            />
+                                            <img src={channel.icon_url} alt={channel.name} className="h-6 w-auto mx-3 object-contain" />
+                                            <span className="text-sm font-medium text-gray-800 dark:text-gray-200">{channel.name}</span>
+                                        </div>
+                                    ))
+                                ) : (
+                                    <p className="text-sm text-gray-500">Tidak ada metode pembayaran yang tersedia saat ini.</p>
+                                )}
+                            </div>
+                            <div className="mt-6 flex justify-end space-x-2">
+                                <button onClick={onClose} type="button" disabled={isProcessing} className="px-4 py-2 bg-gray-200 dark:bg-gray-600 rounded-md text-sm font-medium disabled:opacity-50">Batal</button>
+                                <button onClick={() => onConfirm(selectedMethod)} disabled={!selectedMethod || isLoading || isProcessing} type="button" className="px-4 py-2 bg-green-600 text-white rounded-md text-sm font-medium hover:bg-green-700 disabled:bg-gray-400">
+                                    {isProcessing ? 'Membuat Detail...' : 'Lanjutkan Pembayaran'}
+                                </button>
+                            </div>
+                        </>
+                    )}
                 </div>
             </div>
         </div>
@@ -77,14 +132,19 @@ interface CustomerBillsProps {
     settings: ApiSettings | null;
     customer: Customer;
     customerPackage: Package | null;
+    onRefresh?: () => void;
 }
 
-const CustomerBills: React.FC<CustomerBillsProps> = ({ invoices, settings, customer, customerPackage }) => {
+const CustomerBills: React.FC<CustomerBillsProps> = ({ invoices, settings, customer, customerPackage, onRefresh }) => {
     const [payingInvoiceId, setPayingInvoiceId] = useState<string | null>(null);
     const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
     const [payingInvoice, setPayingInvoice] = useState<Invoice | null>(null);
     const [paymentChannels, setPaymentChannels] = useState<PaymentChannel[]>([]);
     const [isLoadingChannels, setIsLoadingChannels] = useState(true);
+    const [activePaymentDetails, setActivePaymentDetails] = useState<TripayPaymentDetails | null>(null);
+    const [isLoadingExistingPayment, setIsLoadingExistingPayment] = useState(false);
+    const [isCheckingStatus, setIsCheckingStatus] = useState(false);
+    const [paymentError, setPaymentError] = useState<string | null>(null);
 
     useEffect(() => {
         const fetchChannels = async () => {
@@ -121,20 +181,51 @@ const CustomerBills: React.FC<CustomerBillsProps> = ({ invoices, settings, custo
         fetchChannels();
     }, []);
 
-    const handleOpenPaymentModal = (invoice: Invoice) => {
+    const handleOpenPaymentModal = async (invoice: Invoice) => {
         setPayingInvoice(invoice);
+        setActivePaymentDetails(null);
+        setPaymentError(null);
         setIsPaymentModalOpen(true);
+
+        if (invoice.tripayReference) {
+            setIsLoadingExistingPayment(true);
+            try {
+                const res = await fetchWithAuth(`${API_URL}/billing/invoices/${invoice.id}/payment-detail`);
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data.invoiceStatus === 'Paid' || data.paymentDetails?.status === 'PAID') {
+                        onRefresh?.();
+                        setIsPaymentModalOpen(false);
+                        return;
+                    }
+                    const detail: TripayPaymentDetails | null = data.paymentDetails || null;
+                    const nowSec = Math.floor(Date.now() / 1000);
+                    if (detail && detail.status === 'UNPAID' && (!detail.expiredTime || detail.expiredTime > nowSec)) {
+                        setActivePaymentDetails(detail);
+                    }
+                }
+            } catch (err) {
+                console.warn('[Customer Bills] Could not load existing payment detail:', err);
+            } finally {
+                setIsLoadingExistingPayment(false);
+            }
+        }
+    };
+
+    const handleClosePaymentModal = () => {
+        setIsPaymentModalOpen(false);
+        setActivePaymentDetails(null);
+        setPaymentError(null);
+        setPayingInvoiceId(null);
     };
 
     const handleConfirmPayment = async (method: string) => {
         if (!payingInvoice || !method) return;
 
-        console.log(`[Customer Bills DEBUG] Clicked 'Confirm Payment' for Invoice ID: ${payingInvoice.id} with method: ${method}`);
-        setIsPaymentModalOpen(false);
         setPayingInvoiceId(payingInvoice.id);
+        setPaymentError(null);
 
         try {
-            console.log(`[Customer Bills DEBUG] Sending API request to create payment link...`);
             const res = await fetchWithAuth(`${API_URL}/billing/invoices/${payingInvoice.id}/create-payment`, {
                 method: 'POST',
                 body: JSON.stringify({
@@ -142,18 +233,41 @@ const CustomerBills: React.FC<CustomerBillsProps> = ({ invoices, settings, custo
                 }),
             });
             const data = await res.json();
-            console.log('[Customer Bills DEBUG] Received response from create-payment API:', data);
             
-            if (!res.ok) throw new Error(data.message);
+            if (!res.ok) throw new Error(data.message || 'Gagal membuat detail pembayaran.');
             
-            window.location.href = data.paymentUrl;
-            console.log(`[Customer Bills DEBUG] Redirecting to payment URL: ${data.paymentUrl}`);
+            if (data.paymentDetails) {
+                setActivePaymentDetails(data.paymentDetails);
+            } else {
+                throw new Error('Detail pembayaran tidak tersedia dari payment gateway.');
+            }
         } catch (error: any) {
-            console.error('[Customer Bills DEBUG] Error creating payment link:', error);
-            alert(`Error: ${error.message}`);
+            console.error('[Customer Bills DEBUG] Error creating payment:', error);
+            setPaymentError(error.message || 'Gagal memproses pembayaran.');
+        } finally {
             setPayingInvoiceId(null);
         }
     };
+
+    const handleCheckPaymentStatus = useCallback(async () => {
+        if (!payingInvoice) return;
+        setIsCheckingStatus(true);
+        try {
+            const res = await fetchWithAuth(`${API_URL}/billing/invoices/${payingInvoice.id}/payment-detail`);
+            if (!res.ok) return;
+            const data = await res.json();
+            if (data.invoiceStatus === 'Paid' || data.paymentDetails?.status === 'PAID') {
+                setActivePaymentDetails((prev) => (prev ? { ...prev, status: 'PAID' } : prev));
+                onRefresh?.();
+            } else if (data.paymentDetails) {
+                setActivePaymentDetails(data.paymentDetails);
+            }
+        } catch (err) {
+            console.error('[Customer Bills] Error checking payment status:', err);
+        } finally {
+            setIsCheckingStatus(false);
+        }
+    }, [payingInvoice, onRefresh]);
     
     const unpaidInvoices = invoices.filter(inv => inv.status === PaymentStatus.Unpaid || inv.status === PaymentStatus.Overdue);
     const totalUnpaid = unpaidInvoices.reduce((sum, inv) => sum + inv.amount, 0);
@@ -299,10 +413,21 @@ const CustomerBills: React.FC<CustomerBillsProps> = ({ invoices, settings, custo
         <div className="py-6 space-y-6">
             <PaymentMethodModal
                 isOpen={isPaymentModalOpen}
-                onClose={() => setIsPaymentModalOpen(false)}
+                onClose={handleClosePaymentModal}
                 onConfirm={handleConfirmPayment}
                 channels={paymentChannels}
                 isLoading={isLoadingChannels}
+                isProcessing={Boolean(payingInvoiceId)}
+                isLoadingExisting={isLoadingExistingPayment}
+                paymentError={paymentError}
+                invoice={payingInvoice}
+                paymentDetails={activePaymentDetails}
+                isCheckingStatus={isCheckingStatus}
+                onCheckStatus={handleCheckPaymentStatus}
+                onChangeMethod={() => {
+                    setActivePaymentDetails(null);
+                    setPaymentError(null);
+                }}
             />
             <h2 className="text-3xl font-bold text-gray-800 dark:text-gray-100">Bills & Payments</h2>
 

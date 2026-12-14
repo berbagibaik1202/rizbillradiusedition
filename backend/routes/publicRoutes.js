@@ -589,12 +589,28 @@ router.get('/invoice/:invoiceId', async (req, res) => {
             return res.status(404).json({ message: 'Associated customer not found.' });
         }
 
+        let activePayment = null;
+        if (invoice.status !== 'Paid' && invoice.tripayReference) {
+            try {
+                const tripayDetail = await tripayService.getTransactionDetail(invoice.tripayReference);
+                const formatted = tripayService.formatTransactionDetails(tripayDetail);
+                const nowSec = Math.floor(Date.now() / 1000);
+                if (formatted && formatted.status === 'UNPAID' && (!formatted.expiredTime || formatted.expiredTime > nowSec)) {
+                    activePayment = formatted;
+                }
+            } catch (tripayErr) {
+                console.warn(`[Public API] Could not load active Tripay detail for ${invoice.tripayReference}:`, tripayErr.message);
+            }
+        }
+
         const publicDetails = {
             id: invoice.id,
             amount: invoice.amount,
             dueDate: invoice.dueDate,
             customerName: customer.name,
             status: invoice.status,
+            tripayReference: invoice.tripayReference || null,
+            activePayment,
         };
 
         res.json(publicDetails);
@@ -744,11 +760,57 @@ router.post('/create-public-payment', async (req, res) => {
         
         console.log(`[Public API DEBUG] Successfully created Tripay transaction for Invoice ${invoiceId}. Ref: ${tripayResponse.reference}`);
 
-        res.json({ paymentUrl: tripayResponse.checkout_url, returnUrl });
+        res.json({
+            paymentUrl: tripayResponse.checkout_url,
+            returnUrl,
+            paymentDetails: tripayService.formatTransactionDetails(tripayResponse),
+        });
 
     } catch (error) {
         console.error(`[Public API DEBUG] Error creating payment transaction for invoice ${invoiceId}:`, error);
         res.status(500).json({ message: error.message || 'An internal server error occurred while creating the payment transaction.' });
+    }
+});
+
+// Check payment status & latest Tripay transaction detail for public payment page
+router.get('/invoice/:invoiceId/payment-status', async (req, res) => {
+    const { invoiceId } = req.params;
+    try {
+        const [[invoice]] = await pool.query('SELECT id, status, tripayReference FROM invoices WHERE id = ?', [invoiceId]);
+        if (!invoice) {
+            return res.status(404).json({ message: 'Invoice not found.' });
+        }
+
+        if (invoice.status === 'Paid') {
+            return res.json({
+                invoiceStatus: 'Paid',
+                paymentDetails: null,
+            });
+        }
+
+        if (!invoice.tripayReference) {
+            return res.json({
+                invoiceStatus: invoice.status,
+                paymentDetails: null,
+            });
+        }
+
+        try {
+            const tripayDetail = await tripayService.getTransactionDetail(invoice.tripayReference);
+            return res.json({
+                invoiceStatus: invoice.status,
+                paymentDetails: tripayService.formatTransactionDetails(tripayDetail),
+            });
+        } catch (tripayErr) {
+            console.warn(`[Public API] Failed fetching Tripay status for ${invoice.tripayReference}:`, tripayErr.message);
+            return res.json({
+                invoiceStatus: invoice.status,
+                paymentDetails: null,
+            });
+        }
+    } catch (error) {
+        console.error(`[Public API] Error checking payment status for invoice ${invoiceId}:`, error);
+        res.status(500).json({ message: 'Internal server error.' });
     }
 });
 
