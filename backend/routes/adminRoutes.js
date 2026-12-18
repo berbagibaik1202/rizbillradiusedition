@@ -14,6 +14,7 @@ import fs from 'fs';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { getDeviceProfileByModel } from '../utils/deviceProfiles.js';
+import { sanitizeBackupExtension, streamSqlDumpViaPool, tryStreamMysqldump } from '../utils/databaseBackup.js';
 import { getLastDigiflazzPing } from '../services/digiflazzWebhookState.js';
 import { isSnmpEnabledForDevice, readSnmpSystemInfo } from '../utils/oltSnmp.js';
 import { handleWhatsappMessage } from './chatbotRoutes.js';
@@ -1658,35 +1659,71 @@ router.get('/chatbot-status', async (req, res) => {
 });
 
 // --- Database Backup & Restore ---
-router.get('/database/backup', (req, res) => {
+router.get('/database/backup', async (req, res) => {
     if (req.user.role !== 'admin') return res.status(403).json({ message: 'Forbidden' });
-    const { DB_USER, DB_PASSWORD, DB_NAME, DB_HOST } = process.env;
-    const requestedExt = typeof req.query.ext === 'string' ? req.query.ext.trim() : '';
-    const cleanedExt = requestedExt.replace(/[^a-zA-Z0-9.]/g, '');
-    const extension = cleanedExt ? (cleanedExt.startsWith('.') ? cleanedExt : `.${cleanedExt}`) : '.sql';
+    const { DB_USER, DB_PASSWORD, DB_NAME, DB_HOST, DB_PORT } = process.env;
+    const extension = sanitizeBackupExtension(req.query.ext);
     const date = new Date().toISOString().slice(0, 10);
-    const fileName = `backup-${DB_NAME}-${date}${extension}`;
-    const filePath = path.join(UPLOAD_DIR, fileName);
+    const safeDbName = String(DB_NAME || 'database').replace(/[^a-zA-Z0-9_-]/g, '');
+    const fileName = `backup-${safeDbName}-${date}${extension}`;
     const ignoredTables = ['database_restore_jobs'];
-    const ignoreArgs = ignoredTables.map((table) => ` --ignore-table=${DB_NAME}.${table}`).join('');
 
-    const mysqldumpBin = resolveMysqlBinary('mysqldump');
-    const command = `"${mysqldumpBin}" --host=${DB_HOST || 'localhost'} --user=${DB_USER} ${DB_PASSWORD ? `--password=${DB_PASSWORD}`: ''}${ignoreArgs} ${DB_NAME} > "${filePath}"`;
+    const sendDownloadHeaders = (downloadName) => {
+        if (res.headersSent) return;
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.setHeader('X-Accel-Buffering', 'no');
+    };
 
-    exec(command, (error, stdout, stderr) => {
-        if (error) {
-            console.error(`Backup exec error: ${error}`);
-            return res.status(500).json({ message: 'Failed to create database backup.', error: stderr });
-        }
-        res.download(filePath, fileName, (err) => {
-            if (err) {
-                console.error('Download error:', err);
-            }
-            fs.unlink(filePath, (unlinkErr) => {
-                if (unlinkErr) console.error('Failed to delete temp backup file:', unlinkErr);
-            });
+    try {
+        if (typeof req.setTimeout === 'function') req.setTimeout(0);
+        if (typeof res.setTimeout === 'function') res.setTimeout(0);
+
+        const dumpResult = await tryStreamMysqldump({
+            res,
+            fileName,
+            dbHost: DB_HOST || 'localhost',
+            dbPort: DB_PORT || '3306',
+            dbUser: DB_USER,
+            dbPassword: DB_PASSWORD,
+            dbName: DB_NAME,
+            ignoredTables,
+            onHeadersReady: sendDownloadHeaders,
         });
-    });
+
+        if (dumpResult.streamed) {
+            if (dumpResult.error) {
+                console.error('[Database Backup] mysqldump finished with warning/error after streaming:', dumpResult.error.message);
+            }
+            return;
+        }
+
+        console.warn('[Database Backup] mysqldump unavailable or failed before streaming; falling back to Node SQL streamer:', dumpResult.error?.message);
+
+        sendDownloadHeaders(fileName);
+        await streamSqlDumpViaPool({
+            pool,
+            res,
+            dbName: DB_NAME,
+            ignoredTables,
+        });
+
+        if (!res.writableEnded && !res.destroyed) {
+            res.end();
+        }
+    } catch (error) {
+        console.error('[Database Backup] Fatal error while creating backup:', error);
+        if (!res.headersSent) {
+            return res.status(500).json({
+                message: 'Failed to create database backup.',
+                error: error?.message || 'Unknown backup error',
+            });
+        }
+        if (!res.writableEnded && !res.destroyed) {
+            res.end();
+        }
+    }
 });
 
 router.get('/database/restore/jobs/active', async (req, res) => {

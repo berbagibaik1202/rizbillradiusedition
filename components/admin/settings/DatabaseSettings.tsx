@@ -192,12 +192,13 @@ const DatabaseSettings: React.FC = () => {
         setFeedback(null);
         try {
             const normalizedExt = DEFAULT_BACKUP_EXTENSION;
-            const res = await fetchWithAuth(`${API_URL}/database/backup?ext=${encodeURIComponent(normalizedExt)}`);
-            if (!res.ok) {
-                const errData = await res.json();
-                throw new Error(errData.message || 'Failed to create backup.');
-            }
+            const res = await fetchWithAuth(`${API_URL}/database/backup?ext=${encodeURIComponent(normalizedExt)}`, {
+                cache: 'no-store',
+            });
             const blob = await res.blob();
+            if (!blob || blob.size === 0) {
+                throw new Error('File backup kosong. Silakan periksa log server.');
+            }
             const url = window.URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
@@ -210,7 +211,11 @@ const DatabaseSettings: React.FC = () => {
 
             setFeedback({ type: 'success', message: 'Backup downloaded successfully!' });
         } catch (error: any) {
-            setFeedback({ type: 'error', message: error.message });
+            const rawMsg = String(error?.message || '');
+            const friendlyMsg = rawMsg.toLowerCase().includes('failed to fetch')
+                ? 'Koneksi ke server terputus saat mengunduh backup (Failed to fetch). Pastikan server backend aktif dan timeout proxy mencukupi, lalu coba lagi.'
+                : (rawMsg || 'Failed to create backup.');
+            setFeedback({ type: 'error', message: friendlyMsg });
         } finally {
             setIsBackingUp(false);
         }
