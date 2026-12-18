@@ -5,6 +5,7 @@ import whatsappService from '../whatsappService.js';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import tripayService from '../tripayService.js';
+import { resolveBackupDownloadToken } from '../utils/databaseBackup.js';
 import http from 'node:http';
 import https from 'node:https';
 
@@ -828,5 +829,23 @@ router.get('/packages', async (req, res) => {
     }
 });
 
+
+// GET /api/public/database-backup/:token - Native browser download using short-lived 256-bit token
+router.get('/database-backup/:token', (req, res) => {
+    const token = String(req.params.token || '').trim();
+    const entry = resolveBackupDownloadToken(token);
+    if (!entry) {
+        return res.status(404).json({ message: 'Link unduhan backup tidak valid atau sudah kedaluwarsa. Silakan buat backup baru.' });
+    }
+
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('X-Accel-Buffering', 'no');
+    return res.download(entry.filePath, entry.fileName, (err) => {
+        if (err && !res.headersSent) {
+            console.error('[Database Backup Download] Error sending file:', err);
+            res.status(500).json({ message: 'Gagal mengirim file backup.' });
+        }
+    });
+});
 
 export default router;

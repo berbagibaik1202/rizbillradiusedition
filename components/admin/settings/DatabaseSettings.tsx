@@ -24,8 +24,28 @@ type RestoreJob = {
     updated_at?: string | null;
 };
 
+type BackupJob = {
+    id: string;
+    status: 'running' | 'completed' | 'failed';
+    fileName: string;
+    bytesWritten: number;
+    sizeBytes: number;
+    engine?: string | null;
+    downloadUrl?: string | null;
+    message?: string | null;
+    error?: string | null;
+};
+
+const formatFileSize = (bytes: number): string => {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+};
+
 const DatabaseSettings: React.FC = () => {
     const [isBackingUp, setIsBackingUp] = useState(false);
+    const [backupJob, setBackupJob] = useState<BackupJob | null>(null);
     const [isRestoring, setIsRestoring] = useState(false);
     const [isCanceling, setIsCanceling] = useState(false);
     const [feedback, setFeedback] = useState<{ type: 'success' | 'error', message: string } | null>(null);
@@ -187,33 +207,70 @@ const DatabaseSettings: React.FC = () => {
         };
     }, []);
 
+    const triggerNativeDownload = (downloadUrl: string, fileName: string) => {
+        const a = document.createElement('a');
+        a.href = downloadUrl;
+        a.download = fileName;
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+    };
+
     const handleBackup = async () => {
         setIsBackingUp(true);
         setFeedback(null);
+        setBackupJob(null);
         try {
             const normalizedExt = DEFAULT_BACKUP_EXTENSION;
-            const res = await fetchWithAuth(`${API_URL}/database/backup?ext=${encodeURIComponent(normalizedExt)}`, {
-                cache: 'no-store',
+            const startRes = await fetchWithAuth(`${API_URL}/database/backup/start`, {
+                method: 'POST',
+                body: JSON.stringify({ ext: normalizedExt }),
             });
-            const blob = await res.blob();
-            if (!blob || blob.size === 0) {
-                throw new Error('File backup kosong. Silakan periksa log server.');
+            const startData = await startRes.json();
+            const initialJob: BackupJob | null = startData?.job || null;
+            if (!initialJob?.id) {
+                throw new Error(startData?.message || 'Gagal memulai proses backup database.');
             }
-            const url = window.URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            const date = new Date().toLocaleDateString('en-CA');
-            a.download = `backup-${date}${normalizedExt}`;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            window.URL.revokeObjectURL(url);
+            setBackupJob(initialJob);
 
-            setFeedback({ type: 'success', message: 'Backup downloaded successfully!' });
+            const maxWaitMs = 15 * 60 * 1000;
+            const startedAt = Date.now();
+
+            while (Date.now() - startedAt < maxWaitMs) {
+                await new Promise((resolve) => window.setTimeout(resolve, 1200));
+                const statusRes = await fetchWithAuth(`${API_URL}/database/backup/status/${encodeURIComponent(initialJob.id)}`, {
+                    cache: 'no-store',
+                });
+                const statusData = await statusRes.json();
+                const latestJob: BackupJob | null = statusData?.job || null;
+                if (!latestJob) {
+                    throw new Error('Status backup tidak ditemukan di server.');
+                }
+                setBackupJob(latestJob);
+
+                if (latestJob.status === 'completed') {
+                    if (!latestJob.downloadUrl) {
+                        throw new Error('Link unduhan backup tidak tersedia.');
+                    }
+                    triggerNativeDownload(latestJob.downloadUrl, latestJob.fileName);
+                    setFeedback({
+                        type: 'success',
+                        message: `Backup siap (${formatFileSize(latestJob.sizeBytes)})! Unduhan dimulai otomatis.`,
+                    });
+                    return;
+                }
+
+                if (latestJob.status === 'failed') {
+                    throw new Error(latestJob.error || latestJob.message || 'Gagal membuat backup database.');
+                }
+            }
+
+            throw new Error('Proses backup melebihi batas waktu tunggu. Silakan coba lagi.');
         } catch (error: any) {
             const rawMsg = String(error?.message || '');
             const friendlyMsg = rawMsg.toLowerCase().includes('failed to fetch')
-                ? 'Koneksi ke server terputus saat mengunduh backup (Failed to fetch). Pastikan server backend aktif dan timeout proxy mencukupi, lalu coba lagi.'
+                ? 'Koneksi ke server terputus saat menghubungi endpoint backup (Failed to fetch). Pastikan container backend aktif, lalu coba lagi.'
                 : (rawMsg || 'Failed to create backup.');
             setFeedback({ type: 'error', message: friendlyMsg });
         } finally {
@@ -305,14 +362,27 @@ const DatabaseSettings: React.FC = () => {
                         Download a full backup of the MySQL database. The export is always standard SQL and will be
                         saved with the default <code>.riz</code> extension for consistency.
                     </p>
-                    <button
-                        onClick={handleBackup}
-                        disabled={isBackingUp}
-                        className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 font-semibold shadow-sm transition-colors flex items-center disabled:bg-blue-400"
-                    >
-                        {isBackingUp && <svg className="animate-spin -ml-1 mr-3 h-5 w-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 0 1 8-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 0 1 4 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>}
-                        {isBackingUp ? 'Backing up...' : 'Download Database Backup'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-3">
+                        <button
+                            onClick={handleBackup}
+                            disabled={isBackingUp}
+                            className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 font-semibold shadow-sm transition-colors flex items-center disabled:bg-blue-400"
+                        >
+                            {isBackingUp && <svg className="animate-spin -ml-1 mr-3 h-5 w-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 0 1 8-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 0 1 4 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>}
+                            {isBackingUp
+                                ? `Membuat Backup${backupJob?.bytesWritten ? ` (${formatFileSize(backupJob.bytesWritten)})` : '...'}`
+                                : 'Download Database Backup'}
+                        </button>
+                        {backupJob?.status === 'completed' && backupJob.downloadUrl && (
+                            <a
+                                href={backupJob.downloadUrl}
+                                download={backupJob.fileName}
+                                className="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 font-semibold shadow-sm text-sm transition-colors"
+                            >
+                                Unduh File ({formatFileSize(backupJob.sizeBytes)})
+                            </a>
+                        )}
+                    </div>
                 </div>
 
                 <div className="border border-red-400 dark:border-red-600 p-4 rounded-md space-y-3">

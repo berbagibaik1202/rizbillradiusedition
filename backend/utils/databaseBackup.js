@@ -1,8 +1,14 @@
+import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { spawn, spawnSync } from 'child_process';
 
 const DEFAULT_IGNORED_TABLES = ['database_restore_jobs'];
+const BACKUP_JOB_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+const backupJobs = new Map();
+const downloadTokens = new Map();
 
 export const sanitizeBackupExtension = (requestedExt) => {
     const raw = typeof requestedExt === 'string' ? requestedExt.trim() : '';
@@ -54,13 +60,13 @@ export const resolveDumpBinary = () => {
     return null;
 };
 
-const writeChunk = (res, chunk) =>
+const writeChunk = (stream, chunk) =>
     new Promise((resolve, reject) => {
-        if (res.writableEnded || res.destroyed) {
+        if (stream.writableEnded || stream.destroyed) {
             resolve();
             return;
         }
-        const ok = res.write(chunk);
+        const ok = stream.write(chunk);
         if (ok) {
             resolve();
             return;
@@ -78,13 +84,13 @@ const writeChunk = (res, chunk) =>
             resolve();
         };
         const cleanup = () => {
-            res.off('drain', onDrain);
-            res.off('error', onError);
-            res.off('close', onClose);
+            stream.off('drain', onDrain);
+            stream.off('error', onError);
+            stream.off('close', onClose);
         };
-        res.once('drain', onDrain);
-        res.once('error', onError);
-        res.once('close', onClose);
+        stream.once('drain', onDrain);
+        stream.once('error', onError);
+        stream.once('close', onClose);
     });
 
 const escapeSqlValue = (value, escapeFn) => {
@@ -120,14 +126,24 @@ export const streamSqlDumpViaPool = async ({
     dbName,
     ignoredTables = DEFAULT_IGNORED_TABLES,
     batchSize = 250,
+    onProgress,
 }) => {
     const ignoredSet = new Set(ignoredTables.map((t) => String(t).toLowerCase()));
     const escapeFn = typeof pool.escape === 'function'
         ? (v) => pool.escape(v)
         : (v) => `'${String(v).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n')}'`;
 
-    await writeChunk(
-        res,
+    let bytesWritten = 0;
+    const emitChunk = async (text) => {
+        const buf = Buffer.from(text, 'utf8');
+        await writeChunk(res, buf);
+        bytesWritten += buf.length;
+        if (typeof onProgress === 'function') {
+            onProgress(bytesWritten);
+        }
+    };
+
+    await emitChunk(
         `-- Database Backup (${dbName || 'database'})\n` +
         `-- Generated at ${new Date().toISOString()} (Node SQL Streamer)\n` +
         `SET NAMES utf8mb4;\n` +
@@ -148,8 +164,7 @@ export const streamSqlDumpViaPool = async ({
         const createSql = createRows?.[0]?.['Create Table'] || createRows?.[0]?.['Create View'];
         if (!createSql) continue;
 
-        await writeChunk(
-            res,
+        await emitChunk(
             `-- Table structure for ${safeTable}\n` +
             `DROP TABLE IF EXISTS ${safeTable};\n` +
             `${createSql};\n\n`
@@ -168,8 +183,7 @@ export const streamSqlDumpViaPool = async ({
                 return `(${values.join(', ')})`;
             });
 
-            await writeChunk(
-                res,
+            await emitChunk(
                 `INSERT INTO ${safeTable} (${columnList}) VALUES\n${valueTuples.join(',\n')};\n`
             );
 
@@ -177,17 +191,15 @@ export const streamSqlDumpViaPool = async ({
             offset += batchSize;
         }
 
-        await writeChunk(res, '\n');
+        await emitChunk('\n');
     }
 
-    await writeChunk(res, `SET FOREIGN_KEY_CHECKS=1;\n`);
+    await emitChunk(`SET FOREIGN_KEY_CHECKS=1;\n`);
+    return bytesWritten;
 };
 
 /**
  * Attempts to stream a database dump using mariadb-dump / mysqldump via spawn.
- * Resolves with `{ streamed: true }` if data started streaming to `res`,
- * or `{ streamed: false, error }` if the binary failed before emitting any data
- * (allowing caller to cleanly fall back to `streamSqlDumpViaPool`).
  */
 export const tryStreamMysqldump = ({
     res,
@@ -199,10 +211,11 @@ export const tryStreamMysqldump = ({
     dbName,
     ignoredTables = DEFAULT_IGNORED_TABLES,
     onHeadersReady,
+    onProgress,
 }) => {
     const dumpBin = resolveDumpBinary();
     if (!dumpBin) {
-        return Promise.resolve({ streamed: false, error: new Error('mysqldump/mariadb-dump binary not found') });
+        return Promise.resolve({ streamed: false, bytesWritten: 0, error: new Error('mysqldump/mariadb-dump binary not found') });
     }
 
     return new Promise((resolve) => {
@@ -216,7 +229,6 @@ export const tryStreamMysqldump = ({
             '--default-character-set=utf8mb4',
         ];
 
-        // MariaDB 11 client enables SSL verification by default; skip SSL for local/docker internal network
         if (path.basename(dumpBin).toLowerCase().includes('mariadb')) {
             args.push('--skip-ssl');
         }
@@ -232,6 +244,7 @@ export const tryStreamMysqldump = ({
         }
 
         let headersSent = false;
+        let bytesWritten = 0;
         let stderrBuffer = '';
         let settled = false;
 
@@ -264,6 +277,10 @@ export const tryStreamMysqldump = ({
                     onHeadersReady(fileName);
                 }
             }
+            bytesWritten += chunk.length;
+            if (typeof onProgress === 'function') {
+                onProgress(bytesWritten);
+            }
             if (!res.writableEnded && !res.destroyed) {
                 const ok = res.write(chunk);
                 if (!ok) {
@@ -276,7 +293,7 @@ export const tryStreamMysqldump = ({
         child.on('error', (err) => {
             if (settled) return;
             settled = true;
-            resolve({ streamed: headersSent, error: err });
+            resolve({ streamed: headersSent, bytesWritten, error: err });
         });
 
         child.on('close', (code) => {
@@ -286,14 +303,205 @@ export const tryStreamMysqldump = ({
                 if (!res.writableEnded && !res.destroyed) {
                     res.end();
                 }
-                resolve({ streamed: true, error: null });
+                resolve({ streamed: true, bytesWritten, error: null });
                 return;
             }
             const errMsg = stderrBuffer.trim() || `${path.basename(dumpBin)} exited with code ${code}`;
             if (headersSent && !res.writableEnded && !res.destroyed) {
                 res.end();
             }
-            resolve({ streamed: headersSent, error: new Error(errMsg) });
+            resolve({ streamed: headersSent, bytesWritten, error: new Error(errMsg) });
         });
     });
+};
+
+const cleanupExpiredBackupJobs = () => {
+    const now = Date.now();
+    for (const [jobId, job] of backupJobs.entries()) {
+        if (job.expiresAt && job.expiresAt <= now) {
+            if (job.filePath) {
+                fs.unlink(job.filePath, () => {});
+            }
+            if (job.downloadToken) {
+                downloadTokens.delete(job.downloadToken);
+            }
+            backupJobs.delete(jobId);
+        }
+    }
+};
+
+const finishWriteStream = (stream) =>
+    new Promise((resolve, reject) => {
+        if (stream.writableFinished) {
+            resolve();
+            return;
+        }
+        stream.once('finish', resolve);
+        stream.once('error', reject);
+        if (!stream.writableEnded) {
+            stream.end();
+        }
+    });
+
+/**
+ * Starts a background database backup job that writes to a temp file and
+ * issues a short-lived one-time download token so the browser can perform
+ * a native download without fetch().blob() or proxy timeout issues.
+ */
+export const startDatabaseBackupJob = ({
+    pool,
+    dbHost,
+    dbPort,
+    dbUser,
+    dbPassword,
+    dbName,
+    extension = '.riz',
+    ignoredTables = DEFAULT_IGNORED_TABLES,
+}) => {
+    cleanupExpiredBackupJobs();
+
+    const jobId = crypto.randomUUID();
+    const safeExt = sanitizeBackupExtension(extension);
+    const date = new Date().toISOString().slice(0, 10);
+    const safeDbName = String(dbName || 'database').replace(/[^a-zA-Z0-9_-]/g, '');
+    const fileName = `backup-${safeDbName}-${date}${safeExt}`;
+    const tempFilePath = path.join(os.tmpdir(), `rizbill-${jobId}-${fileName}`);
+
+    const job = {
+        id: jobId,
+        status: 'running',
+        fileName,
+        filePath: tempFilePath,
+        bytesWritten: 0,
+        sizeBytes: 0,
+        engine: null,
+        downloadToken: null,
+        message: 'Membuat file backup database...',
+        error: null,
+        createdAt: new Date().toISOString(),
+        finishedAt: null,
+        expiresAt: Date.now() + BACKUP_JOB_TTL_MS,
+    };
+
+    backupJobs.set(jobId, job);
+
+    setImmediate(async () => {
+        let fileStream = null;
+        try {
+            fileStream = fs.createWriteStream(tempFilePath);
+            const dumpResult = await tryStreamMysqldump({
+                res: fileStream,
+                fileName,
+                dbHost: dbHost || 'localhost',
+                dbPort: dbPort || '3306',
+                dbUser,
+                dbPassword,
+                dbName,
+                ignoredTables,
+                onProgress: (bytes) => {
+                    job.bytesWritten = bytes;
+                    job.engine = 'mysqldump';
+                },
+            });
+
+            if (dumpResult.streamed && !dumpResult.error) {
+                await finishWriteStream(fileStream);
+            } else {
+                // Close & remove partial/empty file before fallback
+                try {
+                    fileStream.destroy();
+                } catch {}
+                await fs.promises.unlink(tempFilePath).catch(() => {});
+
+                console.warn('[Database Backup Job] mysqldump failed; falling back to Node SQL streamer:', dumpResult.error?.message);
+                job.bytesWritten = 0;
+                job.engine = 'node-sql';
+                job.message = 'Membuat backup dengan mode SQL streamer...';
+
+                fileStream = fs.createWriteStream(tempFilePath);
+                await streamSqlDumpViaPool({
+                    pool,
+                    res: fileStream,
+                    dbName,
+                    ignoredTables,
+                    onProgress: (bytes) => {
+                        job.bytesWritten = bytes;
+                    },
+                });
+                await finishWriteStream(fileStream);
+            }
+
+            const stat = await fs.promises.stat(tempFilePath);
+            if (!stat || stat.size <= 0) {
+                throw new Error('File backup yang dihasilkan kosong.');
+            }
+
+            const token = crypto.randomBytes(32).toString('hex');
+            job.status = 'completed';
+            job.sizeBytes = stat.size;
+            job.bytesWritten = stat.size;
+            job.downloadToken = token;
+            job.message = 'Backup database siap diunduh.';
+            job.finishedAt = new Date().toISOString();
+            job.expiresAt = Date.now() + BACKUP_JOB_TTL_MS;
+
+            downloadTokens.set(token, {
+                jobId,
+                filePath: tempFilePath,
+                fileName,
+                expiresAt: job.expiresAt,
+            });
+        } catch (error) {
+            console.error('[Database Backup Job] Failed:', error);
+            try {
+                fileStream?.destroy();
+            } catch {}
+            await fs.promises.unlink(tempFilePath).catch(() => {});
+            job.status = 'failed';
+            job.error = error?.message || 'Gagal membuat backup database.';
+            job.message = job.error;
+            job.finishedAt = new Date().toISOString();
+            job.expiresAt = Date.now() + BACKUP_JOB_TTL_MS;
+        }
+    });
+
+    return formatBackupJob(job);
+};
+
+export const formatBackupJob = (job) => {
+    if (!job) return null;
+    return {
+        id: job.id,
+        status: job.status,
+        fileName: job.fileName,
+        bytesWritten: job.bytesWritten,
+        sizeBytes: job.sizeBytes,
+        engine: job.engine,
+        downloadUrl: job.downloadToken ? `/api/public/database-backup/${job.downloadToken}` : null,
+        message: job.message,
+        error: job.error,
+        createdAt: job.createdAt,
+        finishedAt: job.finishedAt,
+    };
+};
+
+export const getDatabaseBackupJob = (jobId) => {
+    cleanupExpiredBackupJobs();
+    const job = backupJobs.get(jobId);
+    return formatBackupJob(job);
+};
+
+export const resolveBackupDownloadToken = (token) => {
+    cleanupExpiredBackupJobs();
+    const entry = downloadTokens.get(token);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+        downloadTokens.delete(token);
+        return null;
+    }
+    if (!fs.existsSync(entry.filePath)) {
+        downloadTokens.delete(token);
+        return null;
+    }
+    return entry;
 };

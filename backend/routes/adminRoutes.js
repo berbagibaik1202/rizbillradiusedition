@@ -14,7 +14,7 @@ import fs from 'fs';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { getDeviceProfileByModel } from '../utils/deviceProfiles.js';
-import { sanitizeBackupExtension, streamSqlDumpViaPool, tryStreamMysqldump } from '../utils/databaseBackup.js';
+import { sanitizeBackupExtension, streamSqlDumpViaPool, tryStreamMysqldump, startDatabaseBackupJob, getDatabaseBackupJob } from '../utils/databaseBackup.js';
 import { getLastDigiflazzPing } from '../services/digiflazzWebhookState.js';
 import { isSnmpEnabledForDevice, readSnmpSystemInfo } from '../utils/oltSnmp.js';
 import { handleWhatsappMessage } from './chatbotRoutes.js';
@@ -1659,6 +1659,39 @@ router.get('/chatbot-status', async (req, res) => {
 });
 
 // --- Database Backup & Restore ---
+router.post('/database/backup/start', (req, res) => {
+    if (req.user.role !== 'admin') return res.status(403).json({ message: 'Forbidden' });
+    const { DB_USER, DB_PASSWORD, DB_NAME, DB_HOST, DB_PORT } = process.env;
+    const requestedExt = typeof req.body?.ext === 'string'
+        ? req.body.ext
+        : (typeof req.query.ext === 'string' ? req.query.ext : '.riz');
+
+    try {
+        const job = startDatabaseBackupJob({
+            pool,
+            dbHost: DB_HOST || 'localhost',
+            dbPort: DB_PORT || '3306',
+            dbUser: DB_USER,
+            dbPassword: DB_PASSWORD,
+            dbName: DB_NAME,
+            extension: requestedExt,
+        });
+        return res.status(202).json({ success: true, job });
+    } catch (error) {
+        console.error('[Database Backup] Failed to start backup job:', error);
+        return res.status(500).json({ message: error?.message || 'Failed to start database backup.' });
+    }
+});
+
+router.get('/database/backup/status/:jobId', (req, res) => {
+    if (req.user.role !== 'admin') return res.status(403).json({ message: 'Forbidden' });
+    const job = getDatabaseBackupJob(req.params.jobId);
+    if (!job) {
+        return res.status(404).json({ success: false, message: 'Backup job tidak ditemukan atau sudah kedaluwarsa.' });
+    }
+    return res.json({ success: true, job });
+});
+
 router.get('/database/backup', async (req, res) => {
     if (req.user.role !== 'admin') return res.status(403).json({ message: 'Forbidden' });
     const { DB_USER, DB_PASSWORD, DB_NAME, DB_HOST, DB_PORT } = process.env;
