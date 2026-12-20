@@ -30,6 +30,8 @@ sql {
     groupreply_table = "radgroupreply"
     usergroup_table = "radusergroup"
     client_table = "nas"
+    group_attribute = "SQL-Group"
+    sql_user_name = "%{User-Name}"
 
     delete_stale_sessions = yes
     read_clients = yes
