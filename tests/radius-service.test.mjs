@@ -215,8 +215,9 @@ test('generateMikrotikSoftReminderScriptsBundle generates non-blocking cooldown 
         intervalHours: 6,
     });
     assert.ok(bundle.ros7.includes('action=redirect action-data="https://radbill.rizki-tech.com/#unpaid-reminder"'));
-    assert.ok(bundle.ros7.includes('address-list=UNPAID_SEEN address-list-timeout=6h'));
-    assert.ok(bundle.ros7.includes('src-address-list=UNPAID src-address-list=!UNPAID_SEEN'));
+    assert.ok(bundle.ros7.includes('src-address-list=UNPAID_SEEN action=accept'));
+    assert.ok(bundle.ros7.includes('src-address-list=UNPAID action=redirect to-ports=8080'));
+    assert.ok(bundle.ros7.includes('chain=input protocol=tcp dst-port=8080 src-address-list=UNPAID action=add-src-to-address-list address-list=UNPAID_SEEN address-list-timeout=6h'));
     assert.ok(!bundle.ros7.includes('action=drop'));
     assert.ok(bundle.ros6.includes('action=deny redirect-to="radbill.rizki-tech.com/#unpaid-reminder"'));
 });

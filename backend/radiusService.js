@@ -1497,11 +1497,14 @@ export const generateMikrotikSoftReminderScript = ({
 /ip proxy access add dst-host=${reminderHost} action=allow comment="SOFT-REMINDER-ALLOW-BILLING"
 ${proxyRule}
 
-# 2. Redirect HTTP ke halaman Soft Reminder HANYA jika belum masuk cooldown (${seenList})
-/ip firewall nat add chain=dstnat protocol=tcp dst-port=80 src-address-list=${cleanList} src-address-list=!${seenList} action=redirect to-ports=8080 comment="SOFT-REMINDER-HTTP-REDIRECT"
+# 2. Bypass redirect jika IP sudah masuk cooldown (${seenList}) — WAJIB di atas rule redirect
+/ip firewall nat add chain=dstnat protocol=tcp dst-port=80 src-address-list=${seenList} action=accept comment="SOFT-REMINDER-BYPASS-COOLDOWN"
 
-# 3. Catat IP ke cooldown (${seenList}) selama ${hours} jam agar browsing selanjutnya lancar
-/ip firewall mangle add chain=prerouting protocol=tcp dst-port=80 src-address-list=${cleanList} src-address-list=!${seenList} action=add-src-to-address-list address-list=${seenList} address-list-timeout=${hours}h passthrough=yes comment="SOFT-REMINDER-COOLDOWN-${hours}H"
+# 3. Redirect HTTP ke Web Proxy Soft Reminder untuk IP di list ${cleanList}
+/ip firewall nat add chain=dstnat protocol=tcp dst-port=80 src-address-list=${cleanList} action=redirect to-ports=8080 comment="SOFT-REMINDER-HTTP-REDIRECT"
+
+# 4. Catat IP ke cooldown (${seenList}) selama ${hours} jam setelah 1x kena redirect Web Proxy (port 8080)
+/ip firewall filter add chain=input protocol=tcp dst-port=8080 src-address-list=${cleanList} action=add-src-to-address-list address-list=${seenList} address-list-timeout=${hours}h comment="SOFT-REMINDER-COOLDOWN-${hours}H"
 `;
 };
 
