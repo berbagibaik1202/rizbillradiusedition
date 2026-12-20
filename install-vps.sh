@@ -305,7 +305,7 @@ main() {
   DIGIFLAZZ_WEBHOOK_SECRET="$(load_value DIGIFLAZZ_WEBHOOK_SECRET "")"
   API_KEY="$(load_value API_KEY "")"
   APP_UPDATE_TOKEN="$(load_secret_from_example APP_UPDATE_TOKEN)"
-  APP_UPDATE_REPO_URL="$(load_value_from_example APP_UPDATE_REPO_URL "https://github.com/berbagibaik1202/rizbillsinglerouter.git")"
+  APP_UPDATE_REPO_URL="$(load_value_from_example APP_UPDATE_REPO_URL "https://github.com/berbagibaik1202/rizbillradiusedition.git")"
   APP_UPDATE_GIT_BRANCH="$(load_value_from_example APP_UPDATE_GIT_BRANCH "release-push")"
   APP_UPDATE_COMPOSE_FILE="$(load_value_from_example APP_UPDATE_COMPOSE_FILE "docker-compose.vps.yml")"
   APP_UPDATE_ENV_FILE="$(load_value_from_example APP_UPDATE_ENV_FILE "docker.env")"
