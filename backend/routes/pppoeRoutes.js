@@ -748,10 +748,21 @@ const runPppoeSyncJob = async () => {
     throw new Error('PPPoE sync execution has been moved to backend/jobs/pppoeSyncWorker.js.');
 };
 
-// --- PPPoE Profiles (Managed via RADIUS radgroupreply) ---
+// --- PPPoE Profiles (Managed via RADIUS radgroupreply, excluding Hotspot profiles) ---
+const listPppoeOnlyProfiles = async () => {
+    const [profiles, [hotspotRows]] = await Promise.all([
+        radiusService.listRadiusProfiles(),
+        pool.query('SELECT name FROM hotspot_profiles').catch(() => [[]]),
+    ]);
+    const hotspotSet = new Set(
+        (hotspotRows || []).map((r) => String(r?.name || '').trim().toLowerCase()).filter(Boolean)
+    );
+    return profiles.filter((p) => !hotspotSet.has(String(p?.name || '').trim().toLowerCase()));
+};
+
 router.get('/profiles', async (req, res) => {
     try {
-        const profiles = await radiusService.listRadiusProfiles();
+        const profiles = await listPppoeOnlyProfiles();
         res.json(profiles);
     } catch (error) {
         res.status(500).json({ message: error.message || 'Failed to fetch PPPoE profiles.' });
@@ -761,7 +772,7 @@ router.get('/profiles', async (req, res) => {
 router.post('/profiles', async (req, res) => {
     try {
         await radiusService.upsertRadiusProfile(req.body || {});
-        res.status(201).json(await radiusService.listRadiusProfiles());
+        res.status(201).json(await listPppoeOnlyProfiles());
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
@@ -775,7 +786,7 @@ router.put('/profiles/:id', async (req, res) => {
             await radiusService.deleteRadiusProfile(oldName);
         }
         await radiusService.upsertRadiusProfile({ ...(req.body || {}), name: nextName });
-        res.json(await radiusService.listRadiusProfiles());
+        res.json(await listPppoeOnlyProfiles());
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
@@ -785,7 +796,7 @@ router.delete('/profiles/:id', async (req, res) => {
     try {
         const name = decodeURIComponent(req.params.id || '').trim();
         await radiusService.deleteRadiusProfile(name);
-        res.json(await radiusService.listRadiusProfiles());
+        res.json(await listPppoeOnlyProfiles());
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
