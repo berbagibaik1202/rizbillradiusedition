@@ -263,7 +263,13 @@ const VpnManagement: React.FC = () => {
 
     const handleLoadServerWgConfig = async () => {
         setIsBusy('wg-server');
+        setStatusMessage(null);
         try {
+            // Simpan dulu konfigurasi terbaru agar wg0.conf selalu sinkron dengan form
+            await fetchWithAuth('/api/vpn/config', {
+                method: 'PUT',
+                body: JSON.stringify(config),
+            });
             const res = await fetchWithAuth('/api/vpn/server-config');
             const data = await res.json();
             if (!res.ok || !data.success) throw new Error(data.message || 'Gagal memuat config server WireGuard.');
@@ -644,7 +650,19 @@ const VpnManagement: React.FC = () => {
                                     <input
                                         type="text"
                                         value={config.wireguardSubnet}
-                                        onChange={(e) => setConfig({ ...config, wireguardSubnet: e.target.value })}
+                                        onChange={(e) => {
+                                            const nextSubnet = e.target.value;
+                                            const baseParts = nextSubnet.replace(/\/\d+$/, '').trim().split('.');
+                                            const autoGateway =
+                                                baseParts.length === 4 && baseParts.slice(0, 3).every((p) => /^\d+$/.test(p))
+                                                    ? `${baseParts[0]}.${baseParts[1]}.${baseParts[2]}.1`
+                                                    : config.wireguardGatewayIp;
+                                            setConfig({
+                                                ...config,
+                                                wireguardSubnet: nextSubnet,
+                                                wireguardGatewayIp: autoGateway,
+                                            });
+                                        }}
                                         className={`${inputClasses} font-mono`}
                                     />
                                 </div>

@@ -261,12 +261,25 @@ export const generateVpnMikrotikScripts = (account, vpnConfig = {}) => {
 export const generateWireguardServerConfig = (accounts = [], vpnConfig = {}) => {
     const cfg = normalizeVpnConfig(vpnConfig);
     const wgPeers = accounts.filter((a) => String(a.protocol).toLowerCase() === 'wireguard' && a.status === 'active' && a.wg_public_key);
+    const cidrMatch = String(cfg.wireguardSubnet || '10.100.0.0/24').match(/\/(\d{1,2})$/);
+    const cidr = cidrMatch ? cidrMatch[1] : '24';
+
+    // Derive gateway from subnet if gateway still has default while subnet was changed
+    let gatewayIp = String(cfg.wireguardGatewayIp || '').trim();
+    const subnetBase = String(cfg.wireguardSubnet || '').replace(/\/\d+$/, '').trim().split('.');
+    if (!gatewayIp && subnetBase.length === 4) {
+        gatewayIp = `${subnetBase[0]}.${subnetBase[1]}.${subnetBase[2]}.1`;
+    }
+    if (!gatewayIp) gatewayIp = '10.100.0.1';
+
     const lines = [
         '# ============================================================',
         '# Konfigurasi WireGuard Server (/etc/wireguard/wg0.conf) di VPS',
+        '# Jika wg0.conf sudah ada di host, cukup copy blok [Peer] di bawah',
+        '# atau jalankan perintah "sudo wg set ..." di bagian paling bawah.',
         '# ============================================================',
         '[Interface]',
-        `Address = ${cfg.wireguardGatewayIp || '10.100.0.1'}/24`,
+        `Address = ${gatewayIp}/${cidr}`,
         `ListenPort = ${cfg.wireguardPort || 51820}`,
         'PrivateKey = <ISI-DENGAN-PRIVATE-KEY-SERVER-VPS>',
         'SaveConfig = false',
@@ -281,6 +294,17 @@ export const generateWireguardServerConfig = (accounts = [], vpnConfig = {}) => 
             lines.push(`PresharedKey = ${peer.wg_preshared_key}`);
         }
         lines.push(`AllowedIPs = ${peer.tunnel_ip}/32`);
+        lines.push('');
+    }
+
+    if (wgPeers.length > 0) {
+        lines.push('# ============================================================');
+        lines.push('# Atau tambahkan peer LIVE tanpa restart WireGuard host:');
+        lines.push('# ============================================================');
+        for (const peer of wgPeers) {
+            lines.push(`# ${peer.name}`);
+            lines.push(`sudo wg set wg0 peer ${peer.wg_public_key} allowed-ips ${peer.tunnel_ip}/32`);
+        }
         lines.push('');
     }
 
