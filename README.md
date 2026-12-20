@@ -46,13 +46,69 @@ Installer sudah dilengkapi proteksi multi-instance otomatis sehingga **tidak aka
 
 ## Setup RADIUS & Multi-NAS Setelah Deploy
 
-1. Buka **Portal Admin -> Settings -> tab `RADIUS & Multi-NAS`**.
-2. Pilih **Lokasi Database FreeRADIUS**:
+1. Buka **Portal Admin -> Network -> `NAS & RADIUS`**.
+   - Banner di bagian atas otomatis menampilkan **Port FreeRADIUS Instance Ini** (`Auth UDP`, `Acct UDP`, `CoA UDP`), termasuk peringatan jika instance memakai custom port (multi-instance).
+2. Masuk ke tab **Pengaturan Server RADIUS & Isolir**, pilih **Lokasi Database FreeRADIUS**:
    - **Lokal** — Memakai container `freeradius` + `mariadb` yang sudah berjalan di VPS ini.
    - **Eksternal** — Isi `Host`, `Port`, `User`, `Password`, dan `Database` milik server FreeRADIUS eksternal Anda.
-3. Klik **Inisialisasi Skema FreeRADIUS** (membuat 8 tabel standar FreeRADIUS + grup `ISOLIR`).
-4. Tambahkan router MikroTik Anda pada bagian **Manajemen Multi-NAS** (`IP Router`, `Nama`, `Secret`, `CoA Port 3799`).
-5. Klik **Sync Paket & Pelanggan ke RADIUS**, lalu gunakan **Generator Script MikroTik** untuk copy-paste konfigurasi `/radius`, `/radius incoming`, PPP AAA, Hotspot, serta Firewall NAT halaman isolir ke masing-masing router MikroTik.
+3. Klik **Inisialisasi Skema FreeRADIUS** (membuat 8 tabel standar FreeRADIUS + grup `ISOLIR`), lalu klik **Sync Paket & Pelanggan ke RADIUS**.
+4. Masuk ke tab **Daftar NAS**, tambahkan router MikroTik Anda (`IP Router / IP Tunnel VPN`, `Nama`, `Secret`, `CoA Port 3799`).
+5. Setelah disimpan (atau lewat tombol **Script ROS 6/7** di tabel NAS), copy-paste **Script MikroTik RouterOS v6 atau v7** ke New Terminal Winbox untuk mengaktifkan `/radius`, `/radius incoming`, PPP AAA, Hotspot, serta Firewall NAT halaman isolir.
+6. *(Opsional Migrasi)* Di menu **PPPoE -> Users**, gunakan tombol **Import Backup (.rsc / CSV)** untuk mengimpor backup `/ppp secret export show-sensitive` dari MikroTik langsung ke FreeRADIUS, atau **Export MikroTik (.rsc) / CSV** untuk backup balik ke MikroTik.
+
+---
+
+## Setup VPN WireGuard Server (`wg1`) di Host VPS (Untuk MikroTik Tanpa IP Publik)
+
+Jika router MikroTik berada di belakang NAT / IP dinamis, buat server WireGuard terpisah **`wg1`** di VPS (aman berdampingan dengan `wg0` yang sudah ada di host):
+
+### 1. Buat Interface `wg1` & Buka Firewall UFW di VPS
+```bash
+# Generate keypair khusus server wg1
+sudo sh -c 'umask 077 && wg genkey | tee /etc/wireguard/wg1_private.key | wg pubkey > /etc/wireguard/wg1_public.key'
+
+# Buat konfigurasi /etc/wireguard/wg1.conf (subnet terpisah 10.100.0.0/24)
+sudo bash -c 'cat > /etc/wireguard/wg1.conf <<EOF
+[Interface]
+Address = 10.100.0.1/24
+ListenPort = 51820
+PrivateKey = $(cat /etc/wireguard/wg1_private.key)
+SaveConfig = false
+EOF'
+sudo chmod 600 /etc/wireguard/wg1.conf
+
+# Buka firewall UFW untuk port WireGuard & trafik masuk dari interface wg1 (RADIUS Auth/Acct + ping)
+sudo ufw allow 51820/udp
+sudo ufw allow in on wg1
+
+# Aktifkan wg1 sekarang + otomatis saat reboot
+sudo systemctl enable --now wg-quick@wg1
+
+# Tampilkan Public Key Server wg1 (copy ke aplikasi billing)
+sudo cat /etc/wireguard/wg1_public.key
+```
+> Jika VPS menggunakan firewall panel cloud provider, pastikan **UDP `51820`** juga dibuka.
+
+### 2. Hubungkan di Aplikasi Billing (**Network -> VPN Management**)
+1. Masuk tab **Pengaturan VPN Server**:
+   - **IP Publik / Domain VPN Server**: isi IP Publik VPS
+   - **Interface WireGuard Server VPS**: `wg1`
+   - **WireGuard Port (UDP)**: `51820`
+   - **Subnet Tunnel VPN**: `10.100.0.0/24` *(Gateway otomatis `10.100.0.1`)*
+   - **WireGuard Server Public Key**: paste output `sudo cat /etc/wireguard/wg1_public.key`
+   - Klik **Simpan Pengaturan VPN Server**.
+2. Masuk tab **Daftar Akun VPN**, buat akun VPN untuk router MikroTik:
+   - Copy tab **RouterOS v7** (atau **RouterOS v6** untuk L2TP/PPTP/OpenVPN) -> paste ke **New Terminal** MikroTik.
+   - Klik tombol **Copy `wg set`** (atau buka tab **Command VPS (`wg1`)**) -> jalankan di terminal VPS:
+     ```bash
+     sudo wg set wg1 peer <PUBLIC_KEY_CLIENT> allowed-ips 10.100.0.2/32
+     ```
+     *(Tambahkan juga blok `[Peer]` ke `/etc/wireguard/wg1.conf` agar permanen setelah reboot).*
+3. Tes `/ping 10.100.0.1` dari MikroTik. Setelah reply, klik tombol **Jadikan NAS** pada baris VPN tersebut, lalu di **Network -> NAS & RADIUS** gunakan **IP Server RADIUS = `10.100.0.1`** untuk generate script MikroTik.
+
+### Catatan Keamanan WireGuard
+- Untuk melihat info WireGuard yang sedang aktif di VPS: `sudo wg show` atau `sudo wg show wg1`.
+- Untuk melihat Private Key host (jika dibutuhkan saat setup ulang `wg1.conf`): `sudo wg show wg1 private-key` (jangan bagikan Private Key ke publik).
 
 ---
 
