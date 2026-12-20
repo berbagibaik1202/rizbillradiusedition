@@ -45,23 +45,112 @@ const ProfileFormModal: React.FC<ProfileFormModalProps> = ({ isOpen, onClose, on
         setFormData(prev => ({ ...prev, [name]: value }));
     };
     
-    const inputClasses = "w-full p-2 border rounded bg-gray-50 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white focus:ring-blue-500 focus:border-blue-500";
+    const inputClasses = "mt-1 w-full px-3 py-2 text-sm border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-900/70 dark:placeholder-slate-400 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 transition-colors";
+    const labelClasses = "block text-xs font-semibold text-slate-700 dark:text-slate-200";
+    const hintClasses = "mt-1 text-[11px] text-slate-500 dark:text-slate-400";
 
     return (
-        <div className="fixed z-20 inset-0 overflow-y-auto">
+        <div className="fixed z-30 inset-0 overflow-y-auto">
             <div className="flex items-center justify-center min-h-screen p-4">
-                <div className="fixed inset-0 bg-gray-500 bg-opacity-75" onClick={onClose}></div>
-                <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl p-6 z-30 w-full max-w-lg">
-                    <h2 className="text-lg font-semibold mb-4 dark:text-gray-200">{profile ? 'Edit PPPoE Profile' : 'Add New PPPoE Profile'}</h2>
+                <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs" onClick={onClose}></div>
+                <div className="relative bg-white dark:bg-[#111827] border border-slate-200/80 dark:border-slate-800 rounded-xl shadow-saas-md p-6 z-40 w-full max-w-lg">
+                    <div className="mb-4 pb-3 border-b border-slate-200/80 dark:border-slate-800">
+                        <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                            {profile ? 'Edit PPPoE Profile (RADIUS)' : 'Tambah PPPoE Profile (RADIUS)'}
+                        </h2>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            Atribut grup ini dikirim FreeRADIUS (`radgroupreply`) ke router MikroTik saat user PPPoE login.
+                        </p>
+                    </div>
                     <form onSubmit={handleSubmit} className="space-y-4">
-                        <input type="text" name="name" placeholder="Profile Name" value={formData.name} onChange={handleInputChange} className={inputClasses} required disabled={!!profile} />
-                        <input type="text" name="localAddress" placeholder="Local Address (e.g., 10.0.0.1)" value={formData.localAddress} onChange={handleInputChange} className={inputClasses} />
-                        <input type="text" name="remoteAddressPool" placeholder="Remote Address Pool Name" value={formData.remoteAddressPool} onChange={handleInputChange} className={inputClasses} />
-                        <input type="text" name="rateLimit" placeholder="Rate Limit (e.g., 5M/30M)" value={formData.rateLimit} onChange={handleInputChange} className={inputClasses} />
-                        <div className="flex justify-end space-x-2 pt-4">
-                            <button type="button" onClick={onClose} className="px-4 py-2 bg-gray-200 dark:bg-gray-600 rounded">Cancel</button>
-                            <button type="submit" disabled={isSaving} className="px-4 py-2 bg-blue-600 text-white rounded disabled:bg-blue-400">
-                                {isSaving ? 'Saving...' : 'Save'}
+                        <div>
+                            <label htmlFor="pppoe-profile-name" className={labelClasses}>
+                                Nama Profile / Mikrotik-Group <span className="text-rose-500">*</span>
+                            </label>
+                            <input
+                                id="pppoe-profile-name"
+                                type="text"
+                                name="name"
+                                placeholder="contoh: GOLD atau 10Mbps"
+                                value={formData.name}
+                                onChange={handleInputChange}
+                                className={inputClasses}
+                                required
+                                disabled={!!profile}
+                            />
+                            <p className={hintClasses}>
+                                Samakan persis (huruf besar/kecil) dengan nama <code className="font-mono">/ppp profile</code> di MikroTik jika ingin memakai IP Pool bawaan profile MikroTik.
+                            </p>
+                        </div>
+
+                        <div>
+                            <label htmlFor="pppoe-profile-ratelimit" className={labelClasses}>
+                                Rate Limit (<code className="font-mono">Mikrotik-Rate-Limit</code>)
+                            </label>
+                            <input
+                                id="pppoe-profile-ratelimit"
+                                type="text"
+                                name="rateLimit"
+                                placeholder="contoh: 10M/10M atau 5M/20M"
+                                value={formData.rateLimit}
+                                onChange={handleInputChange}
+                                className={`${inputClasses} font-mono`}
+                            />
+                            <p className={hintClasses}>
+                                Format RouterOS <code className="font-mono">Upload/Download</code>. Kosongkan jika limit kecepatan mengikuti profile di MikroTik.
+                            </p>
+                        </div>
+
+                        <div>
+                            <label htmlFor="pppoe-profile-pool" className={labelClasses}>
+                                Nama IP Pool MikroTik (<code className="font-mono">Framed-Pool</code> — Opsional)
+                            </label>
+                            <input
+                                id="pppoe-profile-pool"
+                                type="text"
+                                name="remoteAddressPool"
+                                placeholder="kosongkan jika pakai pool bawaan /ppp profile MikroTik"
+                                value={formData.remoteAddressPool}
+                                onChange={handleInputChange}
+                                className={`${inputClasses} font-mono`}
+                            />
+                            <p className={hintClasses}>
+                                Jika diisi, harus persis sama dengan nama di <code className="font-mono">/ip pool</code> MikroTik (contoh: <code className="font-mono">pool-pppoe</code>). <strong>Kosongkan</strong> jika tidak ingin menimpa pool dari <code className="font-mono">/ppp profile</code> MikroTik.
+                            </p>
+                        </div>
+
+                        <div>
+                            <label htmlFor="pppoe-profile-local" className={labelClasses}>
+                                Local Address (Catatan Referensi — Opsional)
+                            </label>
+                            <input
+                                id="pppoe-profile-local"
+                                type="text"
+                                name="localAddress"
+                                placeholder="contoh: 10.10.0.1 (diatur di /ppp profile MikroTik)"
+                                value={formData.localAddress}
+                                onChange={handleInputChange}
+                                className={`${inputClasses} font-mono`}
+                            />
+                            <p className={hintClasses}>
+                                Hanya sebagai catatan referensi; Local Address gateway tetap dikonfigurasi di <code className="font-mono">/ppp profile</code> MikroTik.
+                            </p>
+                        </div>
+
+                        <div className="flex justify-end space-x-2 pt-3 border-t border-slate-200/80 dark:border-slate-800">
+                            <button
+                                type="button"
+                                onClick={onClose}
+                                className="px-4 py-2 text-sm font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg transition-colors"
+                            >
+                                Batal
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={isSaving}
+                                className="px-4 py-2 text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg disabled:opacity-50 transition-colors"
+                            >
+                                {isSaving ? 'Menyimpan...' : 'Simpan Profile'}
                             </button>
                         </div>
                     </form>
