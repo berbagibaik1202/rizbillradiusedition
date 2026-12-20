@@ -1,8 +1,8 @@
 {
-  "appVersion": "build-fdb330c67cf6",
-  "gitCommit": "fdb330c67cf6",
+  "appVersion": "build-6bfcacd65cba",
+  "gitCommit": "6bfcacd65cba",
   "gitBranch": "main",
-  "builtAt": "2026-12-20T02:58:22.547Z",
+  "builtAt": "2026-12-20T03:22:11.165Z",
   "sourceDir": "E:\\APLIKASI\\rizkitechbill\\isp-billing-management-system\\dist",
   "releaseDir": "E:\\APLIKASI\\rizkitechbill\\isp-billing-management-system\\release",
   "copiedRootFiles": [
