@@ -13,6 +13,15 @@ interface NasItem {
     description: string;
 }
 
+interface VpnPeerOption {
+    id: number;
+    name: string;
+    protocol: string;
+    tunnel_ip: string;
+    nas_secret?: string;
+    status: string;
+}
+
 interface RadiusSessionItem {
     radacctid: number;
     acctsessionid: string;
@@ -107,13 +116,20 @@ const NasRadius: React.FC = () => {
     const [sessions, setSessions] = useState<RadiusSessionItem[]>([]);
     const [sessionNasFilter, setSessionNasFilter] = useState('');
 
+    // VPN peer list for quick IP selection in Add NAS form
+    const [vpnAccounts, setVpnAccounts] = useState<VpnPeerOption[]>([]);
+    const [vpnGatewayIp, setVpnGatewayIp] = useState('');
+    const [selectedVpnId, setSelectedVpnId] = useState('');
+
     const loadAll = useCallback(async () => {
         try {
-            const [rtRes, settingsRes, nasRes, sessRes] = await Promise.all([
+            const [rtRes, settingsRes, nasRes, sessRes, vpnAccRes, vpnCfgRes] = await Promise.all([
                 fetchWithAuth('/api/radius/runtime-info'),
                 fetchWithAuth('/api/admin/settings'),
                 fetchWithAuth('/api/radius/nas'),
                 fetchWithAuth('/api/radius/sessions'),
+                fetchWithAuth('/api/vpn/accounts'),
+                fetchWithAuth('/api/vpn/config'),
             ]);
 
             if (rtRes.ok) {
@@ -157,6 +173,28 @@ const NasRadius: React.FC = () => {
             if (sessRes.ok) {
                 const sessData = await sessRes.json();
                 if (Array.isArray(sessData.sessions)) setSessions(sessData.sessions);
+            }
+
+            if (vpnAccRes.ok) {
+                const vpnData = await vpnAccRes.json();
+                if (Array.isArray(vpnData.accounts)) setVpnAccounts(vpnData.accounts);
+            }
+
+            if (vpnCfgRes.ok) {
+                const vpnCfgData = await vpnCfgRes.json();
+                const gwIp = String(vpnCfgData?.config?.wireguardGatewayIp || '').trim();
+                const srvIp = String(vpnCfgData?.config?.serverAddress || '').trim();
+                if (gwIp) {
+                    setVpnGatewayIp(gwIp);
+                }
+                const isIpv4 = (v: string) => /^\d{1,3}(\.\d{1,3}){3}$/.test(v);
+                if (!isIpv4(radiusServerIpHint)) {
+                    if (isIpv4(gwIp)) {
+                        setRadiusServerIpHint(gwIp);
+                    } else if (isIpv4(srvIp)) {
+                        setRadiusServerIpHint(srvIp);
+                    }
+                }
             }
         } catch {
             // Non-blocking on first run
@@ -308,6 +346,7 @@ const NasRadius: React.FC = () => {
                 ports: radiusSettings.defaultCoaPort || 3799,
                 description: 'MikroTik Router',
             });
+            setSelectedVpnId('');
             await loadNasList();
         } catch (err: any) {
             setStatusMessage({ type: 'error', text: err.message });
@@ -507,6 +546,45 @@ const NasRadius: React.FC = () => {
                 <div className="space-y-6">
                     <Card title="Tambah Router NAS MikroTik (Otomatis Generate Script ROS v6 & v7)">
                         <form onSubmit={handleAddNas} className="space-y-4">
+                            {vpnAccounts.length > 0 && (
+                                <div className="p-3 rounded-lg bg-indigo-50/70 dark:bg-indigo-950/25 border border-indigo-200/80 dark:border-indigo-800/70">
+                                    <label className="block text-xs font-semibold text-indigo-900 dark:text-indigo-200 mb-1">
+                                        Pilih Cepat dari Daftar VPN Terdaftar (Opsional)
+                                    </label>
+                                    <select
+                                        value={selectedVpnId}
+                                        onChange={(e) => {
+                                            const pickedId = e.target.value;
+                                            setSelectedVpnId(pickedId);
+                                            const found = vpnAccounts.find((v) => String(v.id) === pickedId);
+                                            if (found) {
+                                                setNasForm((prev) => ({
+                                                    ...prev,
+                                                    nasname: found.tunnel_ip,
+                                                    shortname: found.name.slice(0, 32),
+                                                    secret: found.nas_secret || prev.secret || generateRandomSecret(),
+                                                    description: `VPN (${String(found.protocol || 'vpn').toUpperCase()}) - ${found.name}`,
+                                                }));
+                                                if (vpnGatewayIp) {
+                                                    setRadiusServerIpHint(vpnGatewayIp);
+                                                }
+                                            }
+                                        }}
+                                        className="block w-full px-3 py-2 bg-white dark:bg-gray-800 border border-indigo-200 dark:border-indigo-700 rounded-md shadow-sm text-sm"
+                                    >
+                                        <option value="">-- Input IP Router Manual atau Pilih Akun VPN --</option>
+                                        {vpnAccounts.map((v) => (
+                                            <option key={v.id} value={String(v.id)}>
+                                                {v.name} — {v.tunnel_ip} ({String(v.protocol || '').toUpperCase()}
+                                                {v.status === 'disabled' ? ' • Nonaktif' : ''})
+                                            </option>
+                                        ))}
+                                    </select>
+                                    <p className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80 mt-1">
+                                        Memilih akun VPN akan otomatis mengisi IP Tunnel, Nama Router, Deskripsi, serta IP Server RADIUS ({vpnGatewayIp || 'Gateway VPN'}).
+                                    </p>
+                                </div>
+                            )}
                             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                                 <div>
                                     <label className={labelClasses}>IP Router / IP Tunnel VPN (NAS IP) *</label>

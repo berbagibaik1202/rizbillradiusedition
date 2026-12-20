@@ -251,8 +251,19 @@ router.get('/mikrotik-script', async (req, res) => {
         const authPort = Number(req.query.authPort || localPorts.authPort) || localPorts.authPort;
         const acctPort = Number(req.query.acctPort || localPorts.acctPort) || localPorts.acctPort;
         const coaPort = Number(req.query.coaPort || cfg.defaultCoaPort) || cfg.defaultCoaPort;
+        const isIpv4 = (v) => /^\d{1,3}(\.\d{1,3}){3}$/.test(String(v || '').trim());
+        const baseHost = String(settings?.app?.baseUrl || '').replace(/^https?:\/\//i, '').replace(/[:/].*$/, '').trim();
+        const vpnGw = String(settings?.vpn?.wireguardGatewayIp || '').trim();
+        const vpnPub = String(settings?.vpn?.serverAddress || '').trim();
+        const rawRadiusIp = String(req.query.radiusServerIp || '').trim();
+        const resolvedRadiusIp = isIpv4(rawRadiusIp)
+            ? rawRadiusIp
+            : (isIpv4(vpnGw) ? vpnGw : (isIpv4(vpnPub) ? vpnPub : (rawRadiusIp || baseHost || '<IP-SERVER-RADIUS>')));
+        const resolvedIsolirHost = cfg.isolirRedirectUrl
+            || (isIpv4(vpnPub) ? vpnPub : (isIpv4(vpnGw) ? vpnGw : (baseHost || '<IP-BILLING>')));
+
         const bundle = radiusService.generateMikrotikRadiusScriptsBundle({
-            radiusServerIp: String(req.query.radiusServerIp || '<IP-SERVER-RADIUS>').trim(),
+            radiusServerIp: resolvedRadiusIp,
             radiusSecret: String(req.query.radiusSecret || '<SECRET-NAS>').trim(),
             nasIp: String(req.query.nasIp || '').trim(),
             authPort,
@@ -262,7 +273,7 @@ router.get('/mikrotik-script', async (req, res) => {
             isolirPoolName: cfg.isolirPoolName,
             isolirAddressList: cfg.isolirAddressList,
             isolirRateLimit: cfg.isolirRateLimit,
-            isolirRedirectHost: cfg.isolirRedirectUrl || settings?.app?.baseUrl?.replace(/^https?:\/\//, '').replace(/\/.*$/, '') || '<IP-BILLING>',
+            isolirRedirectHost: resolvedIsolirHost,
         });
         res.json({
             success: true,

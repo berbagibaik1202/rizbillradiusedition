@@ -1018,6 +1018,17 @@ export const generateMikrotikRadiusScript = ({
         ? ` src-address=${String(nasIp).trim()}`
         : '';
 
+    const isIpv4 = (v) => /^\d{1,3}(\.\d{1,3}){3}$/.test(String(v || '').trim());
+    const cleanRadiusHost = String(radiusServerIp || '<IP-SERVER-RADIUS>').trim();
+    const radiusAddrExpr = isIpv4(cleanRadiusHost) || cleanRadiusHost.startsWith('<')
+        ? cleanRadiusHost
+        : `[:resolve "${cleanRadiusHost}"]`;
+
+    const cleanIsolirHost = String(isolirRedirectHost || cleanRadiusHost).trim();
+    const isolirAddrExpr = isIpv4(cleanIsolirHost) || cleanIsolirHost.startsWith('<')
+        ? cleanIsolirHost
+        : `[:resolve "${cleanIsolirHost}"]`;
+
     if (isV6) {
         return `# ============================================================
 # Konfigurasi MikroTik RouterOS v6 — RizkiTechBill Full RADIUS
@@ -1025,7 +1036,7 @@ export const generateMikrotikRadiusScript = ({
 # ============================================================
 
 # 1. Tambahkan RADIUS Server (PPPoE & Hotspot)
-/radius add service=ppp,hotspot address=${radiusServerIp} secret="${radiusSecret}" authentication-port=${resolvedAuthPort} accounting-port=${resolvedAcctPort} timeout=3000ms${srcAddrPart} comment="RizkiTechBill-RADIUS"
+/radius add service=ppp,hotspot address=${radiusAddrExpr} secret="${radiusSecret}" authentication-port=${resolvedAuthPort} accounting-port=${resolvedAcctPort} timeout=3000ms${srcAddrPart} comment="RizkiTechBill-RADIUS"
 
 # 2. Aktifkan CoA / Disconnect (Port UDP ${resolvedCoaPort})
 /radius incoming set accept=yes port=${resolvedCoaPort}
@@ -1041,8 +1052,8 @@ export const generateMikrotikRadiusScript = ({
 /ppp profile add name=${isolirProfileName} local-address=10.250.0.1 remote-address=${isolirPoolName} address-list=${isolirAddressList} rate-limit=${isolirRateLimit}
 
 # 6. Firewall NAT & Filter Halaman Isolir (RouterOS v6)
-/ip firewall nat add chain=dstnat protocol=tcp dst-port=80 src-address-list=${isolirAddressList} action=dst-nat to-addresses=${isolirRedirectHost} to-ports=80 comment="REDIRECT-ISOLIR-HTTP"
-/ip firewall filter add chain=forward src-address-list=${isolirAddressList} dst-address=${isolirRedirectHost} action=accept comment="ALLOW-ISOLIR-PAGE"
+/ip firewall nat add chain=dstnat protocol=tcp dst-port=80 src-address-list=${isolirAddressList} action=dst-nat to-addresses=${isolirAddrExpr} to-ports=80 comment="REDIRECT-ISOLIR-HTTP"
+/ip firewall filter add chain=forward src-address-list=${isolirAddressList} dst-address=${isolirAddrExpr} action=accept comment="ALLOW-ISOLIR-PAGE"
 /ip firewall filter add chain=forward src-address-list=${isolirAddressList} protocol=udp dst-port=53 action=accept comment="ALLOW-ISOLIR-DNS"
 /ip firewall filter add chain=forward src-address-list=${isolirAddressList} action=drop comment="DROP-ISOLIR-INTERNET"
 `;
@@ -1054,7 +1065,7 @@ export const generateMikrotikRadiusScript = ({
 # ============================================================
 
 # 1. Tambahkan RADIUS Server (PPPoE & Hotspot)
-/radius add service=ppp,hotspot address=${radiusServerIp} secret="${radiusSecret}" authentication-port=${resolvedAuthPort} accounting-port=${resolvedAcctPort} timeout=3s${srcAddrPart} comment="RizkiTechBill-RADIUS"
+/radius add service=ppp,hotspot address=${radiusAddrExpr} secret="${radiusSecret}" authentication-port=${resolvedAuthPort} accounting-port=${resolvedAcctPort} timeout=3s${srcAddrPart} comment="RizkiTechBill-RADIUS"
 
 # 2. Aktifkan CoA / Disconnect (Port UDP ${resolvedCoaPort})
 /radius incoming set accept=yes port=${resolvedCoaPort}
@@ -1070,8 +1081,8 @@ export const generateMikrotikRadiusScript = ({
 /ppp profile add name=${isolirProfileName} local-address=10.250.0.1 remote-address=${isolirPoolName} address-list=${isolirAddressList} rate-limit=${isolirRateLimit}
 
 # 6. Firewall NAT & Filter Halaman Isolir (RouterOS v7)
-/ip firewall nat add chain=dstnat protocol=tcp dst-port=80 src-address-list=${isolirAddressList} action=dst-nat to-addresses=${isolirRedirectHost} to-ports=80 comment="REDIRECT-ISOLIR-HTTP"
-/ip firewall filter add chain=forward src-address-list=${isolirAddressList} dst-address=${isolirRedirectHost} action=accept comment="ALLOW-ISOLIR-PAGE"
+/ip firewall nat add chain=dstnat protocol=tcp dst-port=80 src-address-list=${isolirAddressList} action=dst-nat to-addresses=${isolirAddrExpr} to-ports=80 comment="REDIRECT-ISOLIR-HTTP"
+/ip firewall filter add chain=forward src-address-list=${isolirAddressList} dst-address=${isolirAddrExpr} action=accept comment="ALLOW-ISOLIR-PAGE"
 /ip firewall filter add chain=forward src-address-list=${isolirAddressList} protocol=udp dst-port=53 action=accept comment="ALLOW-ISOLIR-DNS"
 /ip firewall filter add chain=forward src-address-list=${isolirAddressList} action=drop comment="DROP-ISOLIR-INTERNET"
 `;
