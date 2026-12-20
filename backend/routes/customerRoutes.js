@@ -1510,10 +1510,29 @@ router.post('/import', async (req, res) => {
         const settings = await getSettings();
         const prefix = settings.app.customerIdPrefix || 'CUS';
 
-        // Load valid packages and ODPs so foreign keys never crash the import
+        // Load valid packages, ODPs, and PPPoE user profiles (DB + FreeRADIUS) for smart package matching
         const [pkgRows] = await connection.query('SELECT id, name, pppoeProfile FROM packages ORDER BY id ASC');
         const [odpRows] = await connection.query('SELECT id FROM odps');
+        const [pppoeRows] = await connection.query('SELECT name, profile FROM pppoe_users');
 
+        const pppoeProfileByUser = new Map();
+        for (const r of pppoeRows || []) {
+            const u = String(r.name || '').trim().toLowerCase();
+            const prof = String(r.profile || '').trim();
+            if (u && prof) pppoeProfileByUser.set(u, prof);
+        }
+        try {
+            const radiusUsers = await radiusService.listRadiusUsers();
+            for (const ru of radiusUsers || []) {
+                const u = String(ru.name || '').trim().toLowerCase();
+                const prof = String(ru.profile || '').trim();
+                if (u && prof && prof.toLowerCase() !== 'default') {
+                    pppoeProfileByUser.set(u, prof);
+                }
+            }
+        } catch (_) {}
+
+        const isolirGroupLower = String(radiusService.normalizeRadiusSettings(settings?.radius).isolirGroupName || 'ISOLIR').toLowerCase();
         const validPackageIds = new Set(pkgRows.map((p) => Number(p.id)));
         const packageByName = new Map(pkgRows.map((p) => [String(p.name || '').trim().toLowerCase(), Number(p.id)]));
         const packageByProfile = new Map(
@@ -1563,13 +1582,21 @@ router.post('/import', async (req, res) => {
             const rawPkgId = customer.packageId !== undefined && customer.packageId !== null && customer.packageId !== ''
                 ? parseInt(customer.packageId, 10)
                 : NaN;
+            const cleanPppoeUser = customer.pppoeUsername ? String(customer.pppoeUsername).trim().toLowerCase() : '';
+            const detectedPppoeProfile = cleanPppoeUser ? String(pppoeProfileByUser.get(cleanPppoeUser) || '').trim() : '';
+            const effectiveProfile = detectedPppoeProfile && detectedPppoeProfile.toLowerCase() !== isolirGroupLower
+                ? detectedPppoeProfile
+                : String(customer.previousPppoeProfile || '').trim();
+
             let resolvedPackageId = null;
-            if (!Number.isNaN(rawPkgId) && validPackageIds.has(rawPkgId)) {
-                resolvedPackageId = rawPkgId;
-            } else if (customer.packageName && packageByName.has(String(customer.packageName).trim().toLowerCase())) {
+            if (customer.packageName && packageByName.has(String(customer.packageName).trim().toLowerCase())) {
                 resolvedPackageId = packageByName.get(String(customer.packageName).trim().toLowerCase());
-            } else if (customer.previousPppoeProfile && packageByProfile.has(String(customer.previousPppoeProfile).trim().toLowerCase())) {
-                resolvedPackageId = packageByProfile.get(String(customer.previousPppoeProfile).trim().toLowerCase());
+            } else if (effectiveProfile && packageByProfile.has(effectiveProfile.toLowerCase())) {
+                resolvedPackageId = packageByProfile.get(effectiveProfile.toLowerCase());
+            } else if (effectiveProfile && packageByName.has(effectiveProfile.toLowerCase())) {
+                resolvedPackageId = packageByName.get(effectiveProfile.toLowerCase());
+            } else if (!Number.isNaN(rawPkgId) && validPackageIds.has(rawPkgId)) {
+                resolvedPackageId = rawPkgId;
             } else {
                 resolvedPackageId = fallbackPackageId;
             }
@@ -1641,6 +1668,91 @@ router.post('/import', async (req, res) => {
         res.status(500).json({ message: `Gagal import pelanggan: ${error.sqlMessage || error.message || 'Database error'}` });
     } finally {
         connection.release();
+    }
+});
+
+// Sync existing customers' packageId from their PPPoE profile (DB + live FreeRADIUS)
+router.post('/sync-packages-from-pppoe', async (req, res) => {
+    try {
+        const settings = await getSettings();
+        const isolirGroupLower = String(radiusService.normalizeRadiusSettings(settings?.radius).isolirGroupName || 'ISOLIR').toLowerCase();
+
+        const [[pkgRows], [pppoeRows], [customers]] = await Promise.all([
+            pool.query('SELECT id, name, pppoeProfile FROM packages ORDER BY id ASC'),
+            pool.query('SELECT name, profile FROM pppoe_users'),
+            pool.query('SELECT id, packageId, pppoeUsername, previousPppoeProfile FROM customers WHERE pppoeUsername IS NOT NULL AND TRIM(pppoeUsername) <> ""'),
+        ]);
+
+        const packageByProfile = new Map(
+            pkgRows.filter((p) => p.pppoeProfile).map((p) => [String(p.pppoeProfile).trim().toLowerCase(), Number(p.id)])
+        );
+        const packageByName = new Map(
+            pkgRows.map((p) => [String(p.name || '').trim().toLowerCase(), Number(p.id)])
+        );
+
+        const pppoeProfileByUser = new Map();
+        for (const r of pppoeRows || []) {
+            const u = String(r.name || '').trim().toLowerCase();
+            const prof = String(r.profile || '').trim();
+            if (u && prof) pppoeProfileByUser.set(u, prof);
+        }
+        try {
+            const radiusUsers = await radiusService.listRadiusUsers();
+            for (const ru of radiusUsers || []) {
+                const u = String(ru.name || '').trim().toLowerCase();
+                const prof = String(ru.profile || '').trim();
+                if (u && prof && prof.toLowerCase() !== 'default') {
+                    pppoeProfileByUser.set(u, prof);
+                }
+            }
+        } catch (_) {}
+
+        let updatedCount = 0;
+        let alreadyMatchedCount = 0;
+        let unmatchedCount = 0;
+
+        for (const cust of customers || []) {
+            const u = String(cust.pppoeUsername || '').trim().toLowerCase();
+            if (!u) continue;
+
+            const currentProf = String(pppoeProfileByUser.get(u) || '').trim();
+            const effectiveProf = currentProf && currentProf.toLowerCase() !== isolirGroupLower
+                ? currentProf
+                : String(cust.previousPppoeProfile || '').trim();
+
+            if (!effectiveProf) {
+                unmatchedCount += 1;
+                continue;
+            }
+
+            const matchedPkgId = packageByProfile.get(effectiveProf.toLowerCase())
+                ?? packageByName.get(effectiveProf.toLowerCase())
+                ?? null;
+
+            if (!matchedPkgId) {
+                unmatchedCount += 1;
+                continue;
+            }
+
+            if (Number(cust.packageId) === matchedPkgId) {
+                alreadyMatchedCount += 1;
+                continue;
+            }
+
+            await pool.query('UPDATE customers SET packageId = ? WHERE id = ?', [matchedPkgId, cust.id]);
+            updatedCount += 1;
+        }
+
+        res.json({
+            success: true,
+            updatedCount,
+            alreadyMatchedCount,
+            unmatchedCount,
+            message: `Sync paket selesai: ${updatedCount} pelanggan diperbarui sesuai profile PPPoE, ${alreadyMatchedCount} sudah cocok, ${unmatchedCount} belum ada paket yang cocok.`,
+        });
+    } catch (error) {
+        console.error('Error syncing packages from PPPoE:', error);
+        res.status(500).json({ message: error.message || 'Gagal sinkronisasi paket dari PPPoE.' });
     }
 });
 

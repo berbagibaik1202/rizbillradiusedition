@@ -763,6 +763,7 @@ const Customers: React.FC<CustomersProps> = ({ userRole = 'admin', customersApiB
     // State for import/export
     const [isImporting, setIsImporting] = useState(false);
     const [importResult, setImportResult] = useState<{ type: 'success' | 'error', message: string } | null>(null);
+    const [isSyncingPackages, setIsSyncingPackages] = useState(false);
     const [repairResult, setRepairResult] = useState<{ type: 'success' | 'error', message: string } | null>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -1118,6 +1119,26 @@ const Customers: React.FC<CustomersProps> = ({ userRole = 'admin', customersApiB
         reader.readAsText(file);
     };
 
+    const handleSyncPackagesFromPppoe = async () => {
+        setError(null);
+        setImportResult(null);
+        setRepairResult(null);
+        setIsSyncingPackages(true);
+        try {
+            const res = await fetchWithAuth(`${CUSTOMERS_API_URL}/sync-packages-from-pppoe`, {
+                method: 'POST',
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.message || 'Gagal sinkronisasi paket dari PPPoE.');
+            setRepairResult({ type: 'success', message: data.message });
+            await fetchData();
+        } catch (err: any) {
+            setRepairResult({ type: 'error', message: err.message });
+        } finally {
+            setIsSyncingPackages(false);
+        }
+    };
+
     const handleRepairPppoeLinks = async () => {
         const confirmed = window.confirm('Repair PPPoE linking for all customers now?');
         if (!confirmed) return;
@@ -1300,6 +1321,15 @@ const Customers: React.FC<CustomersProps> = ({ userRole = 'admin', customersApiB
                             >
                                 <ExportIcon />
                                 Export
+                            </button>
+                            <button
+                                onClick={handleSyncPackagesFromPppoe}
+                                disabled={isSyncingPackages}
+                                className={`flex items-center gap-2 bg-indigo-600 text-white px-4 py-2 rounded-md font-semibold shadow-sm disabled:opacity-50 hover:bg-indigo-700 ${hoverFloatBtn}`}
+                                title="Cocokkan paket pelanggan otomatis berdasarkan profile PPPoE masing-masing"
+                            >
+                                {isSyncingPackages ? <svg className="animate-spin h-5 w-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg> : <SyncIcon />}
+                                {isSyncingPackages ? 'Syncing Paket...' : 'Sync Paket dari PPPoE'}
                             </button>
                             <button
                                 onClick={handleRepairPppoeLinks}
