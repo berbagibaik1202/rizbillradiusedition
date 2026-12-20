@@ -1510,12 +1510,47 @@ router.post('/import', async (req, res) => {
         const settings = await getSettings();
         const prefix = settings.app.customerIdPrefix || 'CUS';
 
+        // Load valid packages and ODPs so foreign keys never crash the import
+        const [pkgRows] = await connection.query('SELECT id, name, pppoeProfile FROM packages ORDER BY id ASC');
+        const [odpRows] = await connection.query('SELECT id FROM odps');
+
+        const validPackageIds = new Set(pkgRows.map((p) => Number(p.id)));
+        const packageByName = new Map(pkgRows.map((p) => [String(p.name || '').trim().toLowerCase(), Number(p.id)]));
+        const packageByProfile = new Map(
+            pkgRows.filter((p) => p.pppoeProfile).map((p) => [String(p.pppoeProfile).trim().toLowerCase(), Number(p.id)])
+        );
+        const validOdpIds = new Set(odpRows.map((o) => String(o.id)));
+        let fallbackPackageId = pkgRows.length > 0 ? Number(pkgRows[0].id) : null;
+
+        // If packages table is completely empty, create a default placeholder package so import still succeeds
+        if (fallbackPackageId === null) {
+            const [insPkg] = await connection.query(
+                `INSERT INTO packages (name, speed, price, description, pppoeProfile, useTax)
+                 VALUES ('Default Imported', '10 Mbps', 100000, 'Paket default hasil import pelanggan', 'default', 0)`
+            );
+            fallbackPackageId = Number(insPkg.insertId);
+            validPackageIds.add(fallbackPackageId);
+        }
+
+        const VALID_STATUSES = new Map([
+            ['active', 'Active'],
+            ['suspended', 'Suspended'],
+            ['inactive', 'Inactive'],
+            ['unregister', 'Unregister'],
+        ]);
+
         let insertedCount = 0;
         let updatedCount = 0;
+        let skippedCount = 0;
 
         for (const customer of customers) {
-            // Use the consistent ID generation logic here
-            const customerId = customer.id || generateNewCustomerId(prefix);
+            const cleanName = String(customer.name || '').trim();
+            if (!cleanName) {
+                skippedCount += 1;
+                continue;
+            }
+
+            const customerId = String(customer.id || '').trim() || generateNewCustomerId(prefix);
 
             const latValue = customer.lat ?? customer.location?.lat;
             const lngValue = customer.lng ?? customer.location?.lng;
@@ -1525,34 +1560,55 @@ router.post('/import', async (req, res) => {
             const parsedLng = hasLng ? parseFloat(lngValue) : null;
             const hasValidLocation = parsedLat !== null && !Number.isNaN(parsedLat) && parsedLng !== null && !Number.isNaN(parsedLng);
 
-            const parsedPackageId = customer.packageId !== undefined && customer.packageId !== null ? parseInt(customer.packageId) : null;
+            const rawPkgId = customer.packageId !== undefined && customer.packageId !== null && customer.packageId !== ''
+                ? parseInt(customer.packageId, 10)
+                : NaN;
+            let resolvedPackageId = null;
+            if (!Number.isNaN(rawPkgId) && validPackageIds.has(rawPkgId)) {
+                resolvedPackageId = rawPkgId;
+            } else if (customer.packageName && packageByName.has(String(customer.packageName).trim().toLowerCase())) {
+                resolvedPackageId = packageByName.get(String(customer.packageName).trim().toLowerCase());
+            } else if (customer.previousPppoeProfile && packageByProfile.has(String(customer.previousPppoeProfile).trim().toLowerCase())) {
+                resolvedPackageId = packageByProfile.get(String(customer.previousPppoeProfile).trim().toLowerCase());
+            } else {
+                resolvedPackageId = fallbackPackageId;
+            }
+
+            const rawOdpId = customer.odpId ? String(customer.odpId).trim() : null;
+            const resolvedOdpId = rawOdpId && validOdpIds.has(rawOdpId) ? rawOdpId : null;
+
+            let parsedActiveDate = new Date();
+            if (customer.activeDate) {
+                const candidate = new Date(customer.activeDate);
+                if (!Number.isNaN(candidate.getTime())) {
+                    parsedActiveDate = candidate;
+                }
+            }
+
+            const rawStatus = String(customer.status || 'Active').trim().toLowerCase();
+            const resolvedStatus = VALID_STATUSES.get(rawStatus) || 'Active';
+
             const voucherBalanceRaw = customer.voucher_balance ?? customer.voucherBalance;
             const parsedVoucherBalance = voucherBalanceRaw !== undefined && voucherBalanceRaw !== null && voucherBalanceRaw !== '' ? parseFloat(voucherBalanceRaw) : 0;
 
             const customerData = {
                 id: customerId,
-                name: customer.name,
-                nik: customer.nik || null,
-                address: customer.address || null,
-                phone: customer.phone,
-                email: customer.email || null,
-                packageId: Number.isNaN(parsedPackageId) ? null : parsedPackageId,
-                status: customer.status || 'Active',
+                name: cleanName,
+                nik: customer.nik ? String(customer.nik).trim() : null,
+                address: customer.address ? String(customer.address).trim() : null,
+                phone: String(customer.phone || '-').trim() || '-',
+                email: customer.email ? String(customer.email).trim() : null,
+                packageId: resolvedPackageId,
+                status: resolvedStatus,
                 location: hasValidLocation ? JSON.stringify({ lat: parsedLat, lng: parsedLng }) : null,
-                odpId: customer.odpId || null,
-                pppoeUsername: customer.pppoeUsername || null,
-                activeDate: customer.activeDate ? toMySQLDatetime(new Date(customer.activeDate), settings.app.timezone) : toMySQLDatetime(new Date(), settings.app.timezone),
-                acsSerialNumber: customer.acsSerialNumber || null,
-                previousPppoeProfile: customer.previousPppoeProfile || null,
+                odpId: resolvedOdpId,
+                pppoeUsername: customer.pppoeUsername ? String(customer.pppoeUsername).trim() : null,
+                activeDate: toMySQLDatetime(parsedActiveDate, settings.app.timezone),
+                acsSerialNumber: customer.acsSerialNumber ? String(customer.acsSerialNumber).trim() : null,
+                previousPppoeProfile: customer.previousPppoeProfile ? String(customer.previousPppoeProfile).trim() : null,
                 voucher_balance: Number.isNaN(parsedVoucherBalance) ? 0 : parsedVoucherBalance,
-                billing_type: customer.billing_type === 'fixed' ? 'fixed' : 'postpaid',
+                billing_type: String(customer.billing_type || '').toLowerCase() === 'fixed' ? 'fixed' : 'postpaid',
             };
-
-            // Basic validation
-            if (!customerData.name || !customerData.phone || !customerData.packageId) {
-                console.warn('Skipping invalid customer row:', customer);
-                continue;
-            }
 
             const columns = Object.keys(customerData).map(c => `\`${c}\``).join(', ');
             const placeholders = Object.keys(customerData).map(() => '?').join(', ');
@@ -1567,7 +1623,6 @@ router.post('/import', async (req, res) => {
             
             const [result] = await connection.query(query, values);
             
-            // affectedRows is 1 for an insert, 2 for an update, 0 for no change
             if (result.affectedRows === 1) insertedCount++;
             if (result.affectedRows === 2) updatedCount++;
         }
@@ -1575,12 +1630,15 @@ router.post('/import', async (req, res) => {
         await connection.commit();
         res.json({
             success: true,
-            message: `Import complete. Added ${insertedCount} new customers and updated ${updatedCount} existing customers.`
+            insertedCount,
+            updatedCount,
+            skippedCount,
+            message: `Import selesai: ${insertedCount} pelanggan baru ditambahkan, ${updatedCount} diperbarui${skippedCount > 0 ? `, ${skippedCount} dilewati` : ''}.`
         });
     } catch (error) {
         await connection.rollback();
         console.error('Error during customer import:', error);
-        res.status(500).json({ message: 'An error occurred during import. No data was changed.' });
+        res.status(500).json({ message: `Gagal import pelanggan: ${error.sqlMessage || error.message || 'Database error'}` });
     } finally {
         connection.release();
     }

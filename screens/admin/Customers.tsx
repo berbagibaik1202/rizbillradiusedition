@@ -208,7 +208,10 @@ const Customers: React.FC<CustomersProps> = ({ userRole = 'admin', customersApiB
         return `${year}-${month}-${day}T${hours}:${minutes}`;
     };
 
-    const parseCsv = (text: string): string[][] => {
+    const parseCsv = (rawText: string): string[][] => {
+        const text = rawText.replace(/^\uFEFF/, '');
+        const firstLine = text.split(/\r?\n/)[0] || '';
+        const delimiter = (firstLine.match(/;/g)?.length || 0) > (firstLine.match(/,/g)?.length || 0) ? ';' : ',';
         const rows: string[][] = [];
         let currentValue = '';
         let currentRow: string[] = [];
@@ -229,7 +232,7 @@ const Customers: React.FC<CustomersProps> = ({ userRole = 'admin', customersApiB
                 continue;
             }
 
-            if (char === ',' && !inQuotes) {
+            if (char === delimiter && !inQuotes) {
                 currentRow.push(currentValue);
                 currentValue = '';
                 continue;
