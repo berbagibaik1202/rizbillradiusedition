@@ -124,6 +124,8 @@ const PppoeUsers: React.FC = () => {
     const [profiles, setProfiles] = useState<PppoeProfile[]>([]);
     const [customers, setCustomers] = useState<Customer[]>([]);
     const [isLoading, setIsLoading] = useState(true);
+    const [isRefreshing, setIsRefreshing] = useState(false);
+    const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
@@ -143,21 +145,41 @@ const PppoeUsers: React.FC = () => {
     const ITEMS_PER_PAGE = 20;
 
 
+    const refreshUsersLive = useCallback(async (showSpinner = false) => {
+        if (showSpinner) setIsRefreshing(true);
+        try {
+            const res = await fetchWithAuth(`${API_URL}/pppoe/users?includeActive=true`);
+            const headerOnline = res.headers.get('X-Router-Online');
+            setIsRouterOnline(headerOnline !== 'false');
+            setUsers(normalizePppoeUsers(await res.json()));
+            setLastUpdated(new Date());
+        } catch (err) {
+            console.warn('Background refresh PPPoE users failed:', err);
+            setIsRouterOnline(false);
+        } finally {
+            if (showSpinner) setIsRefreshing(false);
+        }
+    }, []);
+
     const fetchInitialData = useCallback(async () => {
         setError(null);
         setIsLoading(true);
         try {
             const results = await Promise.allSettled([
-                fetchWithAuth(`${API_URL}/pppoe/users`),
+                fetchWithAuth(`${API_URL}/pppoe/users?includeActive=true`),
                 fetchWithAuth(`${API_URL}/pppoe/profiles`),
                 fetchWithAuth(`${API_URL}/customers`),
-                fetchWithAuth(`${API_URL}/pppoe/active`),
             ]);
 
-            const [usersResult, profilesResult, customersResult, activeResult] = results;
+            const [usersResult, profilesResult, customersResult] = results;
 
             if (usersResult.status === 'fulfilled') {
+                const headerOnline = usersResult.value.headers.get('X-Router-Online');
+                setIsRouterOnline(headerOnline !== 'false');
                 setUsers(normalizePppoeUsers(await usersResult.value.json()));
+                setLastUpdated(new Date());
+            } else {
+                setIsRouterOnline(false);
             }
             if (profilesResult.status === 'fulfilled') {
                 setProfiles(await profilesResult.value.json());
@@ -165,20 +187,6 @@ const PppoeUsers: React.FC = () => {
             if (customersResult.status === 'fulfilled') {
                 setCustomers(await customersResult.value.json());
             }
-
-            let activeConnections: { name?: string }[] = [];
-            if (activeResult.status === 'fulfilled') {
-                activeConnections = await activeResult.value.json();
-                setIsRouterOnline(true);
-            } else {
-                setIsRouterOnline(false);
-            }
-
-            const activeUsernames = new Set(activeConnections.map(c => c.name).filter(Boolean));
-            setUsers(prev => prev.map(user => ({
-                ...user,
-                active: activeUsernames.has(user.name),
-            })));
 
             const requiredFailures = [usersResult, profilesResult, customersResult]
                 .filter(result => result.status === 'rejected') as PromiseRejectedResult[];
@@ -188,7 +196,7 @@ const PppoeUsers: React.FC = () => {
         } catch (err: any) {
             console.error("Failed to fetch data:", err);
             setError("A network error occurred while fetching data.");
-            setIsRouterOnline(false); // Assume router is offline on any fetch failure
+            setIsRouterOnline(false);
         } finally {
             setIsLoading(false);
         }
@@ -197,6 +205,26 @@ const PppoeUsers: React.FC = () => {
     useEffect(() => {
         fetchInitialData();
     }, [fetchInitialData]);
+
+    useEffect(() => {
+        const interval = setInterval(() => {
+            if (!document.hidden) {
+                refreshUsersLive(false);
+            }
+        }, 10000);
+
+        const handleVisibilityChange = () => {
+            if (!document.hidden) {
+                refreshUsersLive(false);
+            }
+        };
+
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        return () => {
+            clearInterval(interval);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+        };
+    }, [refreshUsersLive]);
 
     const handleAddUser = () => {
         setEditingUser(null);
@@ -220,9 +248,9 @@ const PppoeUsers: React.FC = () => {
                 method,
                 body: JSON.stringify(userData),
             });
-            // The backend now returns the full updated list from the DB
             setUsers(normalizePppoeUsers(await res.json()));
             setIsModalOpen(false);
+            void refreshUsersLive(false);
         } catch (err: any) {
             console.error("Failed to save user:", err);
             setError(err.message);
@@ -238,6 +266,7 @@ const PppoeUsers: React.FC = () => {
             try {
                 const res = await fetchWithAuth(`${API_URL}/pppoe/users/${deletingUser.id}`, { method: 'DELETE' });
                 setUsers(normalizePppoeUsers(await res.json()));
+                void refreshUsersLive(false);
             } catch (err: any) {
                 setError(err.message);
             } finally {
@@ -253,6 +282,7 @@ const PppoeUsers: React.FC = () => {
                 });
                 setUsers(normalizePppoeUsers(await res.json()));
                 setSelectedUsers([]);
+                void refreshUsersLive(false);
             } catch (err: any) {
                 setError(err.message);
             } finally {
@@ -269,7 +299,8 @@ const PppoeUsers: React.FC = () => {
         setError(null);
         try {
             const res = await fetchWithAuth(`${API_URL}/pppoe/users/${user.id}/${action}`, { method: 'POST' });
-            setUsers(normalizePppoeUsers(await res.json())); // Update state directly from API response
+            setUsers(normalizePppoeUsers(await res.json()));
+            void refreshUsersLive(false);
         } catch (err: any) {
             console.error(`Failed to ${action} user:`, err);
             setError(err.message);
@@ -284,7 +315,8 @@ const PppoeUsers: React.FC = () => {
         try {
             const encodedUsername = encodeURIComponent(username);
             const res = await fetchWithAuth(`${API_URL}/pppoe/users/${encodedUsername}/reconnect`, { method: 'POST' });
-            setUsers(normalizePppoeUsers(await res.json())); // Update state directly from API response
+            setUsers(normalizePppoeUsers(await res.json()));
+            void refreshUsersLive(false);
         } catch (err: any) {
             console.error('Failed to reconnect user:', err);
             setError(err.message);
@@ -367,6 +399,7 @@ const PppoeUsers: React.FC = () => {
             });
             setUsers(normalizePppoeUsers(await res.json()));
             setSelectedUsers([]);
+            void refreshUsersLive(false);
         } catch (err: any) {
             setError(err.message);
         } finally {
@@ -454,8 +487,23 @@ const PppoeUsers: React.FC = () => {
             />
 
             <div className="flex justify-between items-center flex-wrap gap-4">
-                <h2 className="text-2xl font-bold text-gray-800 dark:text-gray-100">PPPoE Users</h2>
+                <div className="flex items-center gap-3 flex-wrap">
+                    <h2 className="text-2xl font-bold text-gray-800 dark:text-gray-100">PPPoE Users</h2>
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800">
+                        <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                        Live 10d{lastUpdated ? ` • ${lastUpdated.toLocaleTimeString('id-ID')}` : ''}
+                    </span>
+                </div>
                 <div className="flex flex-wrap gap-2">
+                    <button
+                        type="button"
+                        onClick={() => refreshUsersLive(true)}
+                        disabled={isRefreshing || isLoading}
+                        className="bg-blue-600 text-white px-3 py-2 rounded-md hover:bg-blue-700 font-semibold shadow-sm transition-colors disabled:opacity-50"
+                        title="Perbarui status online & daftar user dari RADIUS sekarang"
+                    >
+                        {isRefreshing ? 'Refreshing...' : 'Refresh'}
+                    </button>
                     <button
                         type="button"
                         onClick={() => setIsImportModalOpen(true)}

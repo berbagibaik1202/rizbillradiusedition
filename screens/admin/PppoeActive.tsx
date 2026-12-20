@@ -47,8 +47,17 @@ const PppoeActive: React.FC = () => {
 
     useEffect(() => {
         fetchData(true); // Initial load
-        const interval = setInterval(() => fetchData(false), 30000); // Auto-refresh
-        return () => clearInterval(interval);
+        const interval = setInterval(() => {
+            if (!document.hidden) fetchData(false);
+        }, 10000); // Auto-refresh every 10s
+        const handleVisibilityChange = () => {
+            if (!document.hidden) fetchData(false);
+        };
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        return () => {
+            clearInterval(interval);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+        };
     }, [fetchData]);
 
     const handleKickUser = async (userId: string) => {

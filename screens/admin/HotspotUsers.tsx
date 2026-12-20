@@ -33,8 +33,8 @@ const HotspotUsers: React.FC = () => {
     const CloseIcon = () => <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>;
 
 
-    const fetchUsers = useCallback(async () => {
-        setIsLoading(true);
+    const fetchUsers = useCallback(async (isInitialLoad = true) => {
+        if (isInitialLoad) setIsLoading(true);
         setError(null);
         // First: test connection, but don't block the user list fetch if it fails.
         try {
@@ -62,12 +62,23 @@ const HotspotUsers: React.FC = () => {
             setError("A network error occurred while fetching data.");
             setIsRouterOnline(false);
         } finally {
-            setIsLoading(false);
+            if (isInitialLoad) setIsLoading(false);
         }
     }, []);
 
     useEffect(() => {
-        fetchUsers();
+        fetchUsers(true);
+        const interval = setInterval(() => {
+            if (!document.hidden) fetchUsers(false);
+        }, 10000);
+        const handleVisibilityChange = () => {
+            if (!document.hidden) fetchUsers(false);
+        };
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        return () => {
+            clearInterval(interval);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+        };
     }, [fetchUsers]);
     
     const handleSync = async () => {
