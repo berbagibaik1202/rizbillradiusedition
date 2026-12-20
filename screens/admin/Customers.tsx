@@ -746,6 +746,7 @@ const Customers: React.FC<CustomersProps> = ({ userRole = 'admin', customersApiB
     const [selectedCustomers, setSelectedCustomers] = useState<string[]>([]);
     const [deletingMode, setDeletingMode] = useState<'single' | 'bulk' | null>(null);
     const [bulkActionInProgress, setBulkActionInProgress] = useState<string | null>(null);
+    const [bulkPackageId, setBulkPackageId] = useState<string>('');
     const [isBulkMessageModalOpen, setIsBulkMessageModalOpen] = useState(false);
     const [statusFilter, setStatusFilter] = useState<'all' | CustomerStatus>('all');
     const [editingState, setEditingState] = useState<{ customerId: string | null, value: string }>({ customerId: null, value: '' });
@@ -1119,6 +1120,33 @@ const Customers: React.FC<CustomersProps> = ({ userRole = 'admin', customersApiB
         reader.readAsText(file);
     };
 
+    const handleBulkPackageChange = async () => {
+        if (!bulkPackageId || selectedCustomers.length === 0) return;
+        setBulkActionInProgress('package');
+        setError(null);
+        setRepairResult(null);
+        try {
+            const res = await fetchWithAuth(`${CUSTOMERS_API_URL}/bulk-package`, {
+                method: 'POST',
+                body: JSON.stringify({
+                    ids: selectedCustomers,
+                    packageId: Number(bulkPackageId),
+                    syncRadius: true,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.message || 'Gagal mengubah paket pelanggan.');
+            setRepairResult({ type: 'success', message: data.message });
+            setSelectedCustomers([]);
+            setBulkPackageId('');
+            await fetchData();
+        } catch (err: any) {
+            setError(err.message);
+        } finally {
+            setBulkActionInProgress(null);
+        }
+    };
+
     const handleSyncPackagesFromPppoe = async () => {
         setError(null);
         setImportResult(null);
@@ -1399,6 +1427,30 @@ const Customers: React.FC<CustomersProps> = ({ userRole = 'admin', customersApiB
                                  <button onClick={() => setIsBulkMessageModalOpen(true)} disabled={!!bulkActionInProgress} className={`flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-white bg-purple-600 rounded-md transition-colors shadow-sm disabled:bg-purple-400 ${hoverFloatBtn} hover:bg-purple-700`}>
                                     <MessageIcon /> <span>Send WA</span>
                                 </button>
+                                <div className="flex items-center gap-1.5 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-md px-2 py-1">
+                                    <select
+                                        value={bulkPackageId}
+                                        onChange={(e) => setBulkPackageId(e.target.value)}
+                                        disabled={!!bulkActionInProgress}
+                                        className="text-xs bg-transparent text-gray-800 dark:text-gray-100 focus:outline-none pr-1"
+                                        aria-label="Pilih paket tujuan"
+                                    >
+                                        <option value="">-- Pilih Paket --</option>
+                                        {packages.map((pkg) => (
+                                            <option key={pkg.id} value={String(pkg.id)}>
+                                                {pkg.name}{pkg.pppoeProfile ? ` (${pkg.pppoeProfile})` : ''}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    <button
+                                        type="button"
+                                        onClick={handleBulkPackageChange}
+                                        disabled={!!bulkActionInProgress || !bulkPackageId}
+                                        className="px-2.5 py-1 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded disabled:opacity-50 whitespace-nowrap"
+                                    >
+                                        {bulkActionInProgress === 'package' ? 'Mengubah...' : 'Ubah Paket'}
+                                    </button>
+                                </div>
                                 <button onClick={handleDeleteSelected} disabled={!!bulkActionInProgress} className={`flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-white bg-red-600 rounded-md transition-colors shadow-sm disabled:bg-red-400 ${hoverFloatBtn} hover:bg-red-700`}>
                                 <DeleteIcon /> <span>Delete</span>
                                 </button>

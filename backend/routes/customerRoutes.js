@@ -1461,6 +1461,67 @@ router.post('/bulk-delete', async (req, res) => {
     }
 });
 
+router.post('/bulk-package', async (req, res) => {
+    const { ids, packageId, syncRadius = true } = req.body || {};
+    const parsedPackageId = Number(packageId);
+    if (!Array.isArray(ids) || ids.length === 0 || !Number.isFinite(parsedPackageId) || parsedPackageId <= 0) {
+        return res.status(400).json({ message: 'Pilih minimal 1 pelanggan dan paket tujuan yang valid.' });
+    }
+
+    try {
+        const [[pkg]] = await pool.query('SELECT id, name, pppoeProfile FROM packages WHERE id = ? LIMIT 1', [parsedPackageId]);
+        if (!pkg) {
+            return res.status(404).json({ message: 'Paket tujuan tidak ditemukan.' });
+        }
+
+        const [customers] = await pool.query(
+            'SELECT id, status, pppoeUsername FROM customers WHERE id IN (?)',
+            [ids]
+        );
+        if (customers.length === 0) {
+            return res.status(404).json({ message: 'Pelanggan tidak ditemukan.' });
+        }
+
+        await pool.query('UPDATE customers SET packageId = ? WHERE id IN (?)', [parsedPackageId, ids]);
+
+        let radiusSyncedCount = 0;
+        const targetProfile = String(pkg.pppoeProfile || '').trim();
+        if (syncRadius && targetProfile) {
+            for (const c of customers) {
+                const username = String(c.pppoeUsername || '').trim();
+                const statusLower = String(c.status || '').trim().toLowerCase();
+                if (!username) continue;
+
+                if (statusLower === 'suspended') {
+                    await pool.query('UPDATE customers SET previousPppoeProfile = ? WHERE id = ?', [targetProfile, c.id]);
+                    continue;
+                }
+
+                if (statusLower === 'active') {
+                    try {
+                        await radiusService.syncPppoeUserToRadius({ username, groupname: targetProfile });
+                        await syncPppoeCacheProfile(pool, username, targetProfile);
+                        await radiusService.disconnectRadiusUser(username).catch(() => {});
+                        radiusSyncedCount += 1;
+                    } catch (radErr) {
+                        console.warn(`[Bulk Package] Failed syncing RADIUS profile for ${username}:`, radErr.message);
+                    }
+                }
+            }
+        }
+
+        res.json({
+            success: true,
+            updatedCount: customers.length,
+            radiusSyncedCount,
+            message: `Paket ${customers.length} pelanggan berhasil diubah ke "${pkg.name}"${targetProfile ? ` (${radiusSyncedCount} PPPoE disinkronkan ke profile ${targetProfile})` : ''}.`,
+        });
+    } catch (error) {
+        console.error('Error in bulk package update:', error);
+        res.status(500).json({ message: error.message || 'Gagal mengubah paket pelanggan secara massal.' });
+    }
+});
+
 router.post('/bulk-whatsapp', async (req, res) => {
     const { ids, message } = req.body;
      if (!Array.isArray(ids) || ids.length === 0 || !message) {
