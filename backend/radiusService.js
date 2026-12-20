@@ -1587,8 +1587,8 @@ export const parseMikrotikPppoeImport = (rawContent = '', format = 'auto') => {
         || (fmt === 'auto' && rawItems.length === 0 && (/\/ppp\s+secret/i.test(text) || /^\s*add\s+.*name=/im.test(text)));
 
     if (looksLikeRsc) {
-        // Join RouterOS backslash line continuations
-        const joined = text.replace(/\\\r?\n[ \t]*/g, ' ');
+        // Join RouterOS backslash line continuations (RouterOS keeps any space before '\', so join with '' to preserve mid-token wraps like `pro\n    file=GOLD`)
+        const joined = text.replace(/\\\r?\n[ \t]*/g, '');
         const lines = joined.split(/\r?\n/);
         let inPppSecretSection = !/^\s*\/[a-z]/im.test(joined); // If no section header at all, accept standalone `add ...` lines
 

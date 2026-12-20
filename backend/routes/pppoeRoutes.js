@@ -652,7 +652,7 @@ router.post('/users/import-radius', async (req, res) => {
             const existingProfiles = await radiusService.listRadiusProfiles().catch(() => []);
             const existingProfileSet = new Set(existingProfiles.map((p) => String(p.name || '').trim().toLowerCase()));
             const neededProfiles = Array.from(new Set(
-                parsed.map((u) => u.profile || defaultProfile).filter(Boolean)
+                parsed.map((u) => u.profile || defaultProfile || 'default').filter(Boolean)
             ));
             for (const prof of neededProfiles) {
                 if (!existingProfileSet.has(prof.toLowerCase())) {
@@ -674,7 +674,7 @@ router.post('/users/import-radius', async (req, res) => {
                 continue;
             }
 
-            const targetProfile = item.profile || String(defaultProfile || '').trim();
+            const targetProfile = item.profile || String(defaultProfile || '').trim() || 'default';
             try {
                 await radiusService.syncPppoeUserToRadius({
                     username: item.name,

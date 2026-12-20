@@ -220,3 +220,19 @@ test('generateMikrotikSoftReminderScriptsBundle generates non-blocking cooldown 
     assert.ok(!bundle.ros7.includes('action=drop'));
     assert.ok(bundle.ros6.includes('action=deny redirect-to="radbill.rizki-tech.com/#unpaid-reminder"'));
 });
+
+test('parseMikrotikPppoeImport preserves profile across RouterOS mid-word backslash line wraps', () => {
+    const rsc = [
+        '/ppp secret',
+        'add comment="Pelanggan Panjang" name=user1 password=pass1 pro\\',
+        '    file=GOLD service=pppoe',
+        'add name=user2 password=pass2 \\',
+        '    profile=SILVER service=pppoe',
+    ].join('\n');
+    const parsed = radiusService.parseMikrotikPppoeImport(rsc, 'rsc');
+    assert.equal(parsed.length, 2);
+    assert.equal(parsed[0].name, 'user1');
+    assert.equal(parsed[0].profile, 'GOLD');
+    assert.equal(parsed[1].name, 'user2');
+    assert.equal(parsed[1].profile, 'SILVER');
+});
