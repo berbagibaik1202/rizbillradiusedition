@@ -1,6 +1,5 @@
 
 import pool from './db.js';
-import mikrotikApi from './mikrotik-api.js';
 import radiusService from './radiusService.js';
 import { getSettings, replacePlaceholders, formatBillingPeriod, toMySQLDatetime, dateToYMD, parseLocalDateString } from './utils.js';
 import whatsappService from './whatsappService.js';
@@ -142,36 +141,33 @@ const syncPppoeCacheProfile = async (username, profile) => {
     await pool.query('UPDATE pppoe_users SET profile = ? WHERE name = ?', [profile, normalizedUsername]);
 };
 
-const resolveLinkedPppoeForCustomer = async (customer, preloadedRouterUsers = null) => {
+const resolveLinkedPppoeForCustomer = async (customer) => {
     const customerId = normalizeCustomerId(customer?.id);
     const configuredUsername = normalizePppoeUsername(customer?.pppoeUsername);
-    const routerUsers = preloadedRouterUsers || await mikrotikApi.fetchPppoeUsers();
 
     let pppoeUser = null;
     if (configuredUsername) {
-        pppoeUser = routerUsers.find((u) => normalizePppoeUsername(u.name) === configuredUsername) || null;
-    }
-    if (!pppoeUser && customerId) {
-        pppoeUser = routerUsers.find((u) => normalizeCustomerId(u.comment) === customerId) || null;
+        const [rows] = await pool.query('SELECT * FROM pppoe_users WHERE name = ? LIMIT 1', [configuredUsername]);
+        pppoeUser = rows[0] || { name: configuredUsername, profile: '' };
+    } else if (customerId) {
+        const [rows] = await pool.query('SELECT * FROM pppoe_users WHERE comment = ? LIMIT 1', [customerId]);
+        pppoeUser = rows[0] || null;
     }
 
     if (!pppoeUser) {
-        return { username: configuredUsername, pppoeUser: null, routerUsers };
+        return { username: configuredUsername, pppoeUser: null };
     }
 
     const resolvedUsername = normalizePppoeUsername(pppoeUser.name);
-    const resolvedComment = normalizeCustomerId(pppoeUser.comment);
     if (customerId && resolvedUsername && resolvedUsername !== configuredUsername) {
         await pool.query('UPDATE customers SET pppoeUsername = ? WHERE id = ?', [resolvedUsername, customerId]);
     }
-
-    if (customerId && resolvedUsername && resolvedComment !== customerId) {
-        await mikrotikApi.updatePppoeUserCommentByName(resolvedUsername, customerId);
+    if (customerId && resolvedUsername && normalizeCustomerId(pppoeUser.comment) !== customerId) {
         await syncPppoeCacheComment(resolvedUsername, customerId);
         pppoeUser = { ...pppoeUser, comment: customerId };
     }
 
-    return { username: resolvedUsername, pppoeUser, routerUsers };
+    return { username: resolvedUsername, pppoeUser };
 };
 
 export const suspendCustomer = async (customerId, invoice = null) => {
@@ -218,14 +214,8 @@ export const suspendCustomer = async (customerId, invoice = null) => {
                 return;
             }
             
-            // 2. Change profile on RADIUS and/or MikroTik router depending on configured mode
-            if (radiusService.isRadiusActive(settings)) {
-                await radiusService.isolateCustomerInRadius(linkedPppoeUsername, settings.radius);
-            }
-            if (radiusService.isMikrotikApiActive(settings)) {
-                await mikrotikApi.updatePppoeUser(pppoeUser.id, { profile: suspensionProfile });
-                await mikrotikApi.reconnectPppoeUser(linkedPppoeUsername);
-            }
+            // 2. Isolate customer in RADIUS & send CoA Disconnect
+            await radiusService.isolateCustomerInRadius(linkedPppoeUsername, settings.radius);
             await syncPppoeCacheProfile(linkedPppoeUsername, suspensionProfile);
             
             // If all successful, commit transaction
@@ -346,14 +336,8 @@ export const restoreCustomerProfile = async (customerId, invoice = null) => {
         // --- Lakukan pembaruan Router dan DB ---
         console.log(`[Service] Restoring customer ${customerId} (PPPoE: ${normalizedUsername}) to profile ${targetProfile}`);
         
-        // 1. Ubah profil di RADIUS dan/atau MikroTik TERLEBIH DAHULU. Jika ini gagal, kita tidak menyentuh DB.
-        if (radiusService.isRadiusActive(settings)) {
-            await radiusService.restoreCustomerInRadius(normalizedUsername, targetProfile, settings.radius);
-        }
-        if (radiusService.isMikrotikApiActive(settings)) {
-            await mikrotikApi.updatePppoeUser(pppoeUser.id, { profile: targetProfile });
-            await mikrotikApi.reconnectPppoeUser(normalizedUsername);
-        }
+        // 1. Restore customer group in RADIUS & send CoA Disconnect
+        await radiusService.restoreCustomerInRadius(normalizedUsername, targetProfile, settings.radius);
         await syncPppoeCacheProfile(normalizedUsername, targetProfile);
 
         // 3. Perbarui DB: Atur status menjadi Aktif dan hapus profil sebelumnya yang tersimpan. Ini hanya berjalan jika pembaruan router berhasil.

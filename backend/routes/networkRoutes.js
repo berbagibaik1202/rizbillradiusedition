@@ -2,7 +2,7 @@
 
 import express from 'express';
 import pool from '../db.js';
-import mikrotikApi from '../mikrotik-api.js';
+import radiusService from '../radiusService.js';
 
 const router = express.Router();
 
@@ -438,68 +438,14 @@ router.delete('/route-overrides/:edgeKey', async (req, res) => {
 });
 
 
-// --- Mikrotik Test Connection ---
+// --- RADIUS Connection Test ---
 router.post('/test-connection', async (req, res) => {
     try {
-        await mikrotikApi.testMikrotikConnection();
-        res.json({ success: true, message: 'Connection successful!' });
+        const result = await radiusService.testRadiusConnection();
+        res.json({ success: true, message: 'RADIUS connection successful!', ...result });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
 });
-
-// --- Interface Traffic Monitoring ---
-router.get('/interfaces', async (req, res) => {
-    try {
-        const interfaces = await mikrotikApi.fetchInterfaces();
-        res.json(interfaces);
-    } catch (error) {
-        res.status(500).json({ message: error.message || 'Failed to fetch interfaces.' });
-    }
-});
-
-router.get('/interfaces/traffic/:interfaceName', async (req, res) => {
-    try {
-        const traffic = await mikrotikApi.monitorInterfaceTraffic(req.params.interfaceName);
-        res.json(traffic);
-    } catch (error) {
-        res.status(500).json({ message: error.message || 'Failed to fetch traffic data.' });
-    }
-});
-
-// --- Simple Queue Traffic Monitoring ---
-router.get('/queues/simple', async (req, res) => {
-    try {
-        const queues = await mikrotikApi.fetchSimpleQueues();
-        res.json(queues);
-    } catch (error) {
-        res.status(500).json({ message: error.message || 'Failed to fetch simple queues.' });
-    }
-});
-
-router.get('/queues/simple/traffic/:id', async (req, res) => {
-    try {
-        const traffic = await mikrotikApi.monitorQueueTraffic(req.params.id);
-        res.json(traffic);
-    } catch (error) {
-        res.status(500).json({ message: error.message || 'Failed to fetch queue traffic data.' });
-    }
-});
-
-// --- Dynamic NAT for Remote ONT ---
-router.post('/update-remote-nat-target', async (req, res) => {
-    const { targetIp } = req.body;
-    if (!targetIp) {
-        return res.status(400).json({ message: 'Target IP address is required.' });
-    }
-    try {
-        await mikrotikApi.updateRemoteOntNatTarget(targetIp);
-        res.json({ success: true, message: `NAT rule updated to target ${targetIp}` });
-    } catch (error) {
-        console.error("Error updating NAT rule:", error);
-        res.status(500).json({ message: error.message || 'Failed to update NAT rule on router.' });
-    }
-});
-
 
 export default router;

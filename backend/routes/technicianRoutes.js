@@ -2,7 +2,7 @@
 import express from 'express';
 import pool from '../db.js';
 import { getSettings, generateNewCustomerId, dbDateTimeToLocalISO } from '../utils.js';
-import mikrotikApi from '../mikrotik-api.js';
+import radiusService from '../radiusService.js';
 import { getCustomerDeviceDetails, pushCustomerPppoeToAcs, updateCustomerWlan } from '../services.js';
 
 const router = express.Router();
@@ -54,15 +54,20 @@ router.post('/customers', async (req, res) => {
             if (!pkg) return res.status(400).json({ message: 'Selected package not found.' });
             if (!pkg.pppoeProfile) return res.status(400).json({ message: 'The selected package does not have a linked PPPoE profile.' });
 
-            await mikrotikApi.addPppoeUser({
-                name: newPppoeUsername,
+            await radiusService.syncPppoeUserToRadius({
+                username: newPppoeUsername,
                 password: newPppoePassword,
-                profile: pkg.pppoeProfile,
-                comment: newId,
+                groupname: pkg.pppoeProfile,
             });
+            await pool.query(
+                `INSERT INTO pppoe_users (id, name, password, service, profile, comment, disabled)
+                 VALUES (?, ?, ?, 'pppoe', ?, ?, 0)
+                 ON DUPLICATE KEY UPDATE password = VALUES(password), profile = VALUES(profile), comment = VALUES(comment), disabled = 0`,
+                [newPppoeUsername, newPppoeUsername, newPppoePassword, pkg.pppoeProfile, newId]
+            );
             pppoeUsernameToSave = newPppoeUsername;
         } else if (pppoeUsernameToSave) {
-            await mikrotikApi.updatePppoeUserCommentByName(pppoeUsernameToSave, newId);
+            await pool.query('UPDATE pppoe_users SET comment = ? WHERE name = ?', [newId, pppoeUsernameToSave]);
         }
 
         const customerToSave = {
@@ -125,43 +130,47 @@ router.put('/customers/:id', async (req, res) => {
             if (!pkg) return res.status(400).json({ message: 'Selected package not found.' });
             if (!pkg.pppoeProfile) return res.status(400).json({ message: 'The selected package does not have a linked PPPoE profile.' });
 
-            await mikrotikApi.addPppoeUser({
-                name: newPppoeUsername,
+            await radiusService.syncPppoeUserToRadius({
+                username: newPppoeUsername,
                 password: newPppoePassword,
-                profile: pkg.pppoeProfile,
-                comment: id,
+                groupname: pkg.pppoeProfile,
             });
+            await pool.query(
+                `INSERT INTO pppoe_users (id, name, password, service, profile, comment, disabled)
+                 VALUES (?, ?, ?, 'pppoe', ?, ?, 0)
+                 ON DUPLICATE KEY UPDATE password = VALUES(password), profile = VALUES(profile), comment = VALUES(comment), disabled = 0`,
+                [newPppoeUsername, newPppoeUsername, newPppoePassword, pkg.pppoeProfile, id]
+            );
             pppoeUsernameToSave = newPppoeUsername;
         }
-        
+
         if (pppoeUsernameToSave !== oldCustomer.pppoeUsername) {
             if (oldCustomer.pppoeUsername) {
-                await mikrotikApi.updatePppoeUserCommentByName(oldCustomer.pppoeUsername, '');
+                await pool.query('UPDATE pppoe_users SET comment = ? WHERE name = ?', ['', oldCustomer.pppoeUsername]);
             }
             if (pppoeUsernameToSave) {
                 const [[otherCustomer]] = await pool.query('SELECT id FROM customers WHERE pppoeUsername = ? AND id != ?', [pppoeUsernameToSave, id]);
                 if (otherCustomer) {
                     await pool.query('UPDATE customers SET pppoeUsername = NULL WHERE id = ?', [otherCustomer.id]);
                 }
-                await mikrotikApi.updatePppoeUserCommentByName(pppoeUsernameToSave, id);
+                await pool.query('UPDATE pppoe_users SET comment = ? WHERE name = ?', [id, pppoeUsernameToSave]);
             }
         }
 
         const packageChanged = customerData.packageId && customerData.packageId !== oldCustomer.packageId;
-        if (packageChanged && oldCustomer.pppoeUsername) {
+        if (packageChanged && pppoeUsernameToSave) {
             try {
                 const [[newPackage]] = await pool.query('SELECT pppoeProfile FROM packages WHERE id = ?', [customerData.packageId]);
                 if (newPackage && newPackage.pppoeProfile) {
-                    const pppoeUsers = await mikrotikApi.fetchPppoeUsers();
-                    const pppoeUserOnRouter = pppoeUsers.find(u => u.name === oldCustomer.pppoeUsername);
-
-                    if (pppoeUserOnRouter) {
-                        await mikrotikApi.updatePppoeUser(pppoeUserOnRouter.id, { profile: newPackage.pppoeProfile });
-                        await mikrotikApi.reconnectPppoeUser(oldCustomer.pppoeUsername);
-                    }
+                    await radiusService.syncPppoeUserToRadius({
+                        username: pppoeUsernameToSave,
+                        groupname: newPackage.pppoeProfile,
+                    });
+                    await radiusService.disconnectRadiusUser(pppoeUsernameToSave);
+                    await pool.query('UPDATE pppoe_users SET profile = ? WHERE name = ?', [newPackage.pppoeProfile, pppoeUsernameToSave]);
                 }
-            } catch (mikrotikError) {
-                console.error(`[Technician Update] Failed to update MikroTik profile during package change for customer ${id}:`, mikrotikError);
+            } catch (radiusError) {
+                console.error(`[Technician Update] Failed to update RADIUS profile during package change for customer ${id}:`, radiusError);
             }
         }
 
@@ -194,28 +203,37 @@ router.put('/customers/:id', async (req, res) => {
         if (newStatus && newStatus !== oldStatus) {
             try {
                 const settings = await getSettings();
-                const suspensionProfile = settings.billing.suspensionProfileName;
-                const pppoeUserOnRouter = oldCustomer.pppoeUsername ? (await mikrotikApi.fetchPppoeUsers()).find(u => u.name === oldCustomer.pppoeUsername) : null;
+                const targetUsername = pppoeUsernameToSave || oldCustomer.pppoeUsername;
+                if (targetUsername) {
+                    const [[pppoeRow]] = await pool.query('SELECT profile FROM pppoe_users WHERE name = ? LIMIT 1', [targetUsername]);
+                    const [[pkgRow]] = await pool.query('SELECT pppoeProfile FROM packages WHERE id = ? LIMIT 1', [customerData.packageId || oldCustomer.packageId]);
+                    const currentProfile = pppoeRow?.profile || pkgRow?.pppoeProfile || '';
 
-                if (pppoeUserOnRouter) {
                     if (newStatus === 'Inactive') {
-                        await mikrotikApi.disablePppoeUser(pppoeUserOnRouter.id);
-                        await pool.query('UPDATE customers SET previousPppoeProfile = ? WHERE id = ?', [pppoeUserOnRouter.profile, id]);
-                    } 
-                    else if (newStatus === 'Suspended') {
-                        if (!suspensionProfile) throw new Error('Suspension profile name is not configured in settings.');
-                        await mikrotikApi.enablePppoeUser(pppoeUserOnRouter.id);
-                        await pool.query('UPDATE customers SET previousPppoeProfile = ? WHERE id = ?', [pppoeUserOnRouter.profile, id]);
-                        await mikrotikApi.updatePppoeUser(pppoeUserOnRouter.id, { profile: suspensionProfile });
-                        await mikrotikApi.reconnectPppoeUser(oldCustomer.pppoeUsername);
-                    } 
-                    else if (newStatus === 'Active') {
-                        await mikrotikApi.enablePppoeUser(pppoeUserOnRouter.id);
-                        if (oldCustomer.previousPppoeProfile) {
-                            await mikrotikApi.updatePppoeUser(pppoeUserOnRouter.id, { profile: oldCustomer.previousPppoeProfile });
-                            await pool.query('UPDATE customers SET previousPppoeProfile = NULL WHERE id = ?', [id]);
+                        await radiusService.disableRadiusUser(targetUsername, settings.radius);
+                        await pool.query('UPDATE pppoe_users SET disabled = 1 WHERE name = ?', [targetUsername]);
+                        if (currentProfile) {
+                            await pool.query('UPDATE customers SET previousPppoeProfile = ? WHERE id = ?', [currentProfile, id]);
                         }
-                        await mikrotikApi.reconnectPppoeUser(oldCustomer.pppoeUsername);
+                    } else if (newStatus === 'Suspended') {
+                        if (currentProfile) {
+                            await pool.query('UPDATE customers SET previousPppoeProfile = ? WHERE id = ?', [currentProfile, id]);
+                        }
+                        await radiusService.enableRadiusUser(targetUsername, settings.radius);
+                        await radiusService.isolateCustomerInRadius(targetUsername, settings.radius);
+                        const isolirGroup = radiusService.normalizeRadiusSettings(settings.radius).isolirGroupName;
+                        await pool.query('UPDATE pppoe_users SET disabled = 0, profile = ? WHERE name = ?', [isolirGroup, targetUsername]);
+                    } else if (newStatus === 'Active') {
+                        const targetProfile = oldCustomer.previousPppoeProfile || pkgRow?.pppoeProfile || currentProfile;
+                        await radiusService.enableRadiusUser(targetUsername, settings.radius);
+                        if (targetProfile) {
+                            await radiusService.restoreCustomerInRadius(targetUsername, targetProfile, settings.radius);
+                            await pool.query('UPDATE pppoe_users SET disabled = 0, profile = ? WHERE name = ?', [targetProfile, targetUsername]);
+                            await pool.query('UPDATE customers SET previousPppoeProfile = NULL WHERE id = ?', [id]);
+                        } else {
+                            await radiusService.disconnectRadiusUser(targetUsername, settings.radius);
+                            await pool.query('UPDATE pppoe_users SET disabled = 0 WHERE name = ?', [targetUsername]);
+                        }
                     }
                 }
             } catch (sideEffectError) {
@@ -264,10 +282,9 @@ router.put('/customers/:id/update-id', async (req, res) => {
         // Perbarui tabel pelanggan utama
         await connection.query('UPDATE customers SET id = ? WHERE id = ?', [newId, oldId]);
 
-        // Perbarui komentar di MikroTik dan tabel pppoe_users jika ada
+        // Perbarui komentar di tabel pppoe_users jika ada
         if (customerToUpdate && customerToUpdate.pppoeUsername) {
-            await connection.query('UPDATE pppoe_users SET comment = ? WHERE comment = ?', [newId, oldId]);
-            await mikrotikApi.updatePppoeUserCommentByName(customerToUpdate.pppoeUsername, newId);
+            await connection.query('UPDATE pppoe_users SET comment = ? WHERE comment = ? OR name = ?', [newId, oldId, customerToUpdate.pppoeUsername]);
         }
 
         // Aktifkan kembali pemeriksaan foreign key

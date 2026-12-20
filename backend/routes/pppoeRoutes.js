@@ -4,7 +4,7 @@ import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import pool from '../db.js';
-import mikrotikApi from '../mikrotik-api.js';
+import radiusService from '../radiusService.js';
 import { dbDateToISO } from '../utils.js';
 
 const router = express.Router();
@@ -211,11 +211,11 @@ const formatActivePppoeUsers = (users) => {
     }));
 };
 
-// --- PPPoE Active Connections (Live from Router) ---
+// --- PPPoE Active Connections (Live from RADIUS radacct) ---
 router.get('/active', async (req, res) => {
     try {
-        const activeUsers = await mikrotikApi.fetchActivePppoeConnections();
-        res.json(formatActivePppoeUsers(activeUsers));
+        const activeUsers = await radiusService.getActivePppoeSessions();
+        res.json(activeUsers);
     } catch (error) {
         res.status(500).json({ message: error.message || 'Failed to fetch active PPPoE connections.' });
     }
@@ -224,42 +224,25 @@ router.get('/active', async (req, res) => {
 router.post('/active/:id/kick', async (req, res) => {
     try {
         const activeId = decodeURIComponent(req.params.id || '');
+        await radiusService.kickRadiusSessionById(activeId);
 
-        if (typeof mikrotikApi.removeActivePppoeConnection === 'function') {
-            await mikrotikApi.removeActivePppoeConnection(activeId);
-        } else {
-            // Fallback for older runtime build: resolve session by id, then reconnect by username.
-            const activeSessions = await mikrotikApi.fetchActivePppoeConnections();
-            const session = Array.isArray(activeSessions)
-                ? activeSessions.find(s => String(s['.id'] || s.id || '') === activeId)
-                : null;
-
-            if (!session?.name) {
-                throw new Error('Active PPPoE session not found.');
-            }
-
-            await mikrotikApi.reconnectPppoeUser(session.name);
-        }
-
-        // Give router a moment to update its list
+        // Give NAS a moment to send Acct-Stop
         await new Promise(resolve => setTimeout(resolve, 1000));
-        const activeUsers = await mikrotikApi.fetchActivePppoeConnections();
-        res.json(formatActivePppoeUsers(activeUsers));
+        const activeUsers = await radiusService.getActivePppoeSessions();
+        res.json(activeUsers);
     } catch (error) {
         res.status(500).json({ message: error.message || 'Failed to kick user.' });
     }
 });
 
 
-// --- PPPoE Users (Cached in DB, actions are live) ---
+// --- PPPoE Users (Cached in DB, provisioned in FreeRADIUS) ---
 
 // GET all users from the local database
 router.get('/users', async (req, res) => {
     try {
         const includeActive = ['1', 'true', 'yes'].includes(String(req.query.includeActive || '').toLowerCase());
 
-        // Keep the default route lightweight so pages that only need the cached
-        // PPPoE list do not also trigger a live router lookup.
         const [dbUsers] = await pool.query(
             'SELECT id, name, password, service, profile, comment, disabled FROM pppoe_users ORDER BY name ASC'
         );
@@ -274,10 +257,10 @@ router.get('/users', async (req, res) => {
             );
         }
 
-        const activeConnections = await mikrotikApi.fetchActivePppoeConnections();
+        const activeConnections = await radiusService.getActivePppoeSessions();
         const activeUsernames = new Set(activeConnections.map(c => c.name));
 
-        res.setHeader('X-Router-Online', activeConnections.length > 0 ? 'true' : 'false');
+        res.setHeader('X-Router-Online', 'true');
         return res.json(
             dbUsers.map(user => ({
                 ...user,
@@ -291,20 +274,30 @@ router.get('/users', async (req, res) => {
     }
 });
 
-// POST a new user (Router and DB)
+// POST a new user (RADIUS and DB)
 router.post('/users', async (req, res) => {
     const connection = await pool.getConnection();
     try {
+        const username = String(req.body?.name || '').trim();
+        const password = String(req.body?.password || '').trim();
+        const profile = String(req.body?.profile || '').trim();
+        if (!username) {
+            return res.status(400).json({ message: 'Username PPPoE wajib diisi.' });
+        }
+
         await connection.beginTransaction();
-        const mikrotikResponse = await mikrotikApi.addPppoeUser(req.body);
-        const newUserId = mikrotikResponse[0].ret;
+        await radiusService.syncPppoeUserToRadius({
+            username,
+            password,
+            groupname: profile || undefined,
+        });
 
         const newUser = {
-            id: newUserId,
-            name: req.body.name,
-            password: req.body.password,
+            id: username,
+            name: username,
+            password,
             service: 'pppoe',
-            profile: req.body.profile,
+            profile,
             comment: req.body.comment || '',
             disabled: 0,
         };
@@ -321,7 +314,7 @@ router.post('/users', async (req, res) => {
             [newUser.id, newUser.name, newUser.password, newUser.service, newUser.profile, newUser.comment, newUser.disabled]
         );
         await connection.commit();
-        
+
         const [allUsers] = await pool.query('SELECT * FROM pppoe_users');
         res.status(201).json(allUsers.map(u => ({ ...u, disabled: u.disabled === 1 })));
     } catch (error) {
@@ -333,15 +326,32 @@ router.post('/users', async (req, res) => {
     }
 });
 
-// PUT update a user (Router and DB)
+// PUT update a user (RADIUS and DB)
 router.put('/users/:id', async (req, res) => {
     try {
-        await mikrotikApi.updatePppoeUser(req.params.id, req.body);
+        const [[existing]] = await pool.query('SELECT * FROM pppoe_users WHERE id = ? OR name = ? LIMIT 1', [req.params.id, req.params.id]);
+        const oldUsername = existing?.name || req.params.id;
         const { name, password, profile, comment } = req.body;
-        const fieldsToUpdate = { name, profile, comment };
+        const newUsername = String(name || oldUsername).trim();
+
+        if (oldUsername && newUsername && oldUsername !== newUsername) {
+            await radiusService.deleteRadiusUser(oldUsername);
+        }
+
+        await radiusService.syncPppoeUserToRadius({
+            username: newUsername,
+            password: password || existing?.password || undefined,
+            groupname: profile || existing?.profile || undefined,
+        });
+
+        if (profile && existing?.profile && profile !== existing.profile) {
+            await radiusService.disconnectRadiusUser(newUsername);
+        }
+
+        const fieldsToUpdate = { name: newUsername, profile, comment };
         if (password) fieldsToUpdate.password = password;
-        
-        await pool.query('UPDATE pppoe_users SET ? WHERE id = ?', [fieldsToUpdate, req.params.id]);
+
+        await pool.query('UPDATE pppoe_users SET ? WHERE id = ?', [fieldsToUpdate, existing?.id || req.params.id]);
 
         const [allUsers] = await pool.query('SELECT * FROM pppoe_users');
         res.json(allUsers.map(u => ({ ...u, disabled: u.disabled === 1 })));
@@ -350,12 +360,14 @@ router.put('/users/:id', async (req, res) => {
     }
 });
 
-// DELETE a single user (Router and DB)
+// DELETE a single user (RADIUS and DB)
 router.delete('/users/:id', async (req, res) => {
     try {
-        await mikrotikApi.deletePppoeUser(req.params.id);
-        await pool.query('DELETE FROM pppoe_users WHERE id = ?', [req.params.id]);
-        
+        const [[existing]] = await pool.query('SELECT name FROM pppoe_users WHERE id = ? OR name = ? LIMIT 1', [req.params.id, req.params.id]);
+        const username = existing?.name || req.params.id;
+        await radiusService.deleteRadiusUser(username);
+        await pool.query('DELETE FROM pppoe_users WHERE id = ? OR name = ?', [req.params.id, username]);
+
         const [allUsers] = await pool.query('SELECT * FROM pppoe_users');
         res.json(allUsers.map(u => ({ ...u, disabled: u.disabled === 1 })));
     } catch (error) {
@@ -364,15 +376,14 @@ router.delete('/users/:id', async (req, res) => {
 });
 
 
-// POST reconnect a user (Router only, then refetch from DB)
+// POST reconnect a user (CoA Disconnect via RADIUS, then refetch from DB)
 router.post('/users/:username/reconnect', async (req, res) => {
     try {
-        await mikrotikApi.reconnectPppoeUser(req.params.username);
+        await radiusService.disconnectRadiusUser(req.params.username);
         await new Promise(resolve => setTimeout(resolve, 1500));
-        
-        // After action, send back the updated state from the DB + Live status
+
         const [dbUsers] = await pool.query('SELECT * FROM pppoe_users');
-        const activeConnections = await mikrotikApi.fetchActivePppoeConnections();
+        const activeConnections = await radiusService.getActivePppoeSessions();
         const activeUsernames = new Set(activeConnections.map(c => c.name));
         const mergedUsers = dbUsers.map(user => ({
             ...user,
@@ -386,20 +397,22 @@ router.post('/users/:username/reconnect', async (req, res) => {
 });
 
 
-// POST enable/disable a single user (Router and DB)
+// POST enable/disable a single user (RADIUS and DB)
 router.post('/users/:id/:action(enable|disable)', async (req, res) => {
     const { id, action } = req.params;
     try {
+        const [[existing]] = await pool.query('SELECT id, name FROM pppoe_users WHERE id = ? OR name = ? LIMIT 1', [id, id]);
+        const username = existing?.name || id;
         const isDisabled = action === 'disable';
         if (isDisabled) {
-            await mikrotikApi.disablePppoeUser(id);
+            await radiusService.disableRadiusUser(username);
         } else if (action === 'enable') {
-            await mikrotikApi.enablePppoeUser(id);
+            await radiusService.enableRadiusUser(username);
         } else {
             return res.status(400).json({ message: 'Invalid action.' });
         }
-        await pool.query('UPDATE pppoe_users SET disabled = ? WHERE id = ?', [isDisabled ? 1 : 0, id]);
-        
+        await pool.query('UPDATE pppoe_users SET disabled = ? WHERE id = ? OR name = ?', [isDisabled ? 1 : 0, existing?.id || id, username]);
+
         const [allUsers] = await pool.query('SELECT * FROM pppoe_users');
         res.json(allUsers.map(u => ({ ...u, disabled: u.disabled === 1 })));
     } catch (error) {
@@ -408,7 +421,7 @@ router.post('/users/:id/:action(enable|disable)', async (req, res) => {
 });
 
 
-// POST bulk action (enable/disable on Router and DB)
+// POST bulk action (enable/disable in RADIUS and DB)
 router.post('/users/bulk-action', async (req, res) => {
     const { action, ids } = req.body;
     if (!['enable', 'disable'].includes(action) || !Array.isArray(ids) || ids.length === 0) {
@@ -416,15 +429,17 @@ router.post('/users/bulk-action', async (req, res) => {
     }
     try {
         const isDisabled = action === 'disable';
-        for (const id of ids) {
+        const [rows] = await pool.query('SELECT id, name FROM pppoe_users WHERE id IN (?)', [ids]);
+        const usernames = rows.length > 0 ? rows.map((r) => r.name) : ids;
+        for (const username of usernames) {
             if (isDisabled) {
-                await mikrotikApi.disablePppoeUser(id);
+                await radiusService.disableRadiusUser(username);
             } else {
-                await mikrotikApi.enablePppoeUser(id);
+                await radiusService.enableRadiusUser(username);
             }
         }
         await pool.query('UPDATE pppoe_users SET disabled = ? WHERE id IN (?)', [isDisabled ? 1 : 0, ids]);
-        
+
         const [allUsers] = await pool.query('SELECT * FROM pppoe_users');
         res.json(allUsers.map(u => ({ ...u, disabled: u.disabled === 1 })));
     } catch (error) {
@@ -432,22 +447,226 @@ router.post('/users/bulk-action', async (req, res) => {
     }
 });
 
-// POST for bulk-delete users (Router and DB)
+// POST for bulk-delete users (RADIUS and DB)
 router.post('/users/bulk-delete', async (req, res) => {
     const { ids } = req.body;
     if (!Array.isArray(ids) || ids.length === 0) {
         return res.status(400).json({ message: 'An array of user IDs is required for bulk deletion.' });
     }
     try {
-        for (const id of ids) {
-            await mikrotikApi.deletePppoeUser(id);
+        const [rows] = await pool.query('SELECT id, name FROM pppoe_users WHERE id IN (?)', [ids]);
+        const usernames = rows.length > 0 ? rows.map((r) => r.name) : ids;
+        for (const username of usernames) {
+            await radiusService.deleteRadiusUser(username);
         }
         await pool.query('DELETE FROM pppoe_users WHERE id IN (?)', [ids]);
-        
+
         const [allUsers] = await pool.query('SELECT * FROM pppoe_users');
         res.json(allUsers.map(u => ({ ...u, disabled: u.disabled === 1 })));
     } catch (error) {
         res.status(500).json({ message: error.message || 'Failed to perform bulk delete.' });
+    }
+});
+
+// GET export PPPoE users as MikroTik .rsc script or CSV
+router.get('/users/export', async (req, res) => {
+    try {
+        const format = String(req.query.format || 'rsc').toLowerCase() === 'csv' ? 'csv' : 'rsc';
+
+        const [dbUsers] = await pool.query(
+            'SELECT name, password, service, profile, comment, disabled FROM pppoe_users ORDER BY name ASC'
+        );
+
+        // Merge with live RADIUS radcheck/radusergroup/radreply so exported passwords, profiles & static IPs are complete
+        const mergedMap = new Map();
+        for (const u of dbUsers) {
+            const key = String(u.name || '').trim().toLowerCase();
+            if (!key) continue;
+            mergedMap.set(key, {
+                name: String(u.name).trim(),
+                password: String(u.password || ''),
+                service: String(u.service || 'pppoe'),
+                profile: String(u.profile || 'default'),
+                comment: String(u.comment || ''),
+                remoteAddress: '',
+                disabled: u.disabled === 1 || u.disabled === true,
+            });
+        }
+
+        try {
+            const rPool = await radiusService.getRadiusPool();
+            const [radUsers] = await Promise.all([
+                radiusService.listRadiusUsers(),
+            ]);
+            const [ipRows] = await rPool.query(
+                "SELECT username, value FROM radreply WHERE attribute = 'Framed-IP-Address'"
+            );
+            const ipMap = new Map(ipRows.map((r) => [String(r.username || '').trim().toLowerCase(), String(r.value || '').trim()]));
+
+            for (const ru of radUsers) {
+                const key = String(ru.name || '').trim().toLowerCase();
+                if (!key) continue;
+                const existing = mergedMap.get(key);
+                if (existing) {
+                    if (!existing.password && ru.password) existing.password = ru.password;
+                    if ((!existing.profile || existing.profile === 'default') && ru.profile) existing.profile = ru.profile;
+                    if (ru.disabled) existing.disabled = true;
+                    if (ipMap.has(key)) existing.remoteAddress = ipMap.get(key);
+                } else {
+                    mergedMap.set(key, {
+                        name: ru.name,
+                        password: ru.password || '',
+                        service: 'pppoe',
+                        profile: ru.profile || 'default',
+                        comment: '',
+                        remoteAddress: ipMap.get(key) || '',
+                        disabled: Boolean(ru.disabled),
+                    });
+                }
+            }
+        } catch (radErr) {
+            console.warn('[PPPoE Export] RADIUS merge skipped (using local DB):', radErr.message);
+        }
+
+        const usersToExport = Array.from(mergedMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+        const dateStamp = new Date().toISOString().slice(0, 10);
+
+        if (format === 'csv') {
+            const csvText = radiusService.exportPppoeUsersToCsv(usersToExport);
+            res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+            res.setHeader('Content-Disposition', `attachment; filename="pppoe-users-${dateStamp}.csv"`);
+            return res.send(csvText);
+        }
+
+        const rscText = radiusService.exportPppoeUsersToMikrotikRsc(usersToExport);
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="pppoe-users-mikrotik-${dateStamp}.rsc"`);
+        return res.send(rscText);
+    } catch (error) {
+        console.error('[PPPoE Export] Error:', error);
+        res.status(500).json({ message: error.message || 'Failed to export PPPoE users.' });
+    }
+});
+
+// POST preview parsed PPPoE backup (.rsc / CSV / JSON) before importing to RADIUS
+router.post('/users/import-preview', async (req, res) => {
+    try {
+        const { content = '', format = 'auto' } = req.body || {};
+        const parsed = radiusService.parseMikrotikPppoeImport(content, format);
+        const profiles = Array.from(new Set(parsed.map((u) => u.profile).filter(Boolean))).sort();
+        const withoutPassword = parsed.filter((u) => !u.password).length;
+
+        res.json({
+            success: true,
+            total: parsed.length,
+            profiles,
+            withoutPassword,
+            preview: parsed.slice(0, 50),
+        });
+    } catch (error) {
+        res.status(400).json({ success: false, message: error.message || 'Gagal membaca file backup PPPoE.' });
+    }
+});
+
+// POST import PPPoE users (.rsc / CSV / JSON) directly into FreeRADIUS + local pppoe_users
+router.post('/users/import-radius', async (req, res) => {
+    try {
+        const {
+            content = '',
+            format = 'auto',
+            defaultProfile = '',
+            skipExisting = false,
+            autoCreateProfiles = true,
+        } = req.body || {};
+
+        const parsed = radiusService.parseMikrotikPppoeImport(content, format);
+        if (parsed.length === 0) {
+            return res.status(400).json({
+                success: false,
+                message: 'Tidak ada user PPPoE yang ditemukan dari data backup. Pastikan format .rsc, CSV, atau JSON benar.',
+            });
+        }
+
+        await radiusService.ensureRadiusSchema();
+
+        const [existingRows] = await pool.query('SELECT name FROM pppoe_users');
+        const existingSet = new Set(existingRows.map((r) => String(r.name || '').trim().toLowerCase()));
+
+        if (autoCreateProfiles) {
+            const existingProfiles = await radiusService.listRadiusProfiles().catch(() => []);
+            const existingProfileSet = new Set(existingProfiles.map((p) => String(p.name || '').trim().toLowerCase()));
+            const neededProfiles = Array.from(new Set(
+                parsed.map((u) => u.profile || defaultProfile).filter(Boolean)
+            ));
+            for (const prof of neededProfiles) {
+                if (!existingProfileSet.has(prof.toLowerCase())) {
+                    await radiusService.upsertRadiusProfile({ name: prof });
+                    existingProfileSet.add(prof.toLowerCase());
+                }
+            }
+        }
+
+        let imported = 0;
+        let skipped = 0;
+        let failed = 0;
+        const errors = [];
+
+        for (const item of parsed) {
+            const lowerName = item.name.toLowerCase();
+            if (skipExisting && existingSet.has(lowerName)) {
+                skipped += 1;
+                continue;
+            }
+
+            const targetProfile = item.profile || String(defaultProfile || '').trim();
+            try {
+                await radiusService.syncPppoeUserToRadius({
+                    username: item.name,
+                    password: item.password || undefined,
+                    groupname: targetProfile || undefined,
+                    framedIp: item.remoteAddress || null,
+                });
+
+                if (item.disabled) {
+                    await radiusService.disableRadiusUser(item.name);
+                } else {
+                    await radiusService.enableRadiusUser(item.name);
+                }
+
+                await pool.query(
+                    `INSERT INTO pppoe_users (id, name, password, service, profile, comment, disabled)
+                     VALUES (?, ?, ?, ?, ?, ?, ?)
+                     ON DUPLICATE KEY UPDATE
+                         password = IF(VALUES(password) <> '', VALUES(password), password),
+                         service = VALUES(service),
+                         profile = IF(VALUES(profile) <> '', VALUES(profile), profile),
+                         comment = IF(VALUES(comment) <> '', VALUES(comment), comment),
+                         disabled = VALUES(disabled)`,
+                    [item.name, item.name, item.password || '', item.service || 'pppoe', targetProfile, item.comment || '', item.disabled ? 1 : 0]
+                );
+
+                existingSet.add(lowerName);
+                imported += 1;
+            } catch (err) {
+                failed += 1;
+                if (errors.length < 20) {
+                    errors.push(`${item.name}: ${err.message}`);
+                }
+            }
+        }
+
+        res.json({
+            success: true,
+            totalParsed: parsed.length,
+            imported,
+            skipped,
+            failed,
+            errors,
+            message: `Import selesai: ${imported} berhasil masuk ke RADIUS, ${skipped} dilewati, ${failed} gagal.`,
+        });
+    } catch (error) {
+        console.error('[PPPoE Import RADIUS] Error:', error);
+        res.status(500).json({ success: false, message: error.message || 'Gagal mengimport PPPoE user ke RADIUS.' });
     }
 });
 
@@ -529,10 +748,10 @@ const runPppoeSyncJob = async () => {
     throw new Error('PPPoE sync execution has been moved to backend/jobs/pppoeSyncWorker.js.');
 };
 
-// --- PPPoE Profiles (These can remain live as they are small and rarely change) ---
+// --- PPPoE Profiles (Managed via RADIUS radgroupreply) ---
 router.get('/profiles', async (req, res) => {
     try {
-        const profiles = await mikrotikApi.fetchPppoeProfiles();
+        const profiles = await radiusService.listRadiusProfiles();
         res.json(profiles);
     } catch (error) {
         res.status(500).json({ message: error.message || 'Failed to fetch PPPoE profiles.' });
@@ -541,8 +760,8 @@ router.get('/profiles', async (req, res) => {
 
 router.post('/profiles', async (req, res) => {
     try {
-        await mikrotikApi.addPppoeProfile(req.body);
-        res.status(201).json(await mikrotikApi.fetchPppoeProfiles());
+        await radiusService.upsertRadiusProfile(req.body || {});
+        res.status(201).json(await radiusService.listRadiusProfiles());
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
@@ -550,8 +769,13 @@ router.post('/profiles', async (req, res) => {
 
 router.put('/profiles/:id', async (req, res) => {
     try {
-        await mikrotikApi.updatePppoeProfile(req.params.id, req.body);
-        res.json(await mikrotikApi.fetchPppoeProfiles());
+        const oldName = decodeURIComponent(req.params.id || '').trim();
+        const nextName = String(req.body?.name || oldName).trim();
+        if (oldName && nextName && oldName !== nextName) {
+            await radiusService.deleteRadiusProfile(oldName);
+        }
+        await radiusService.upsertRadiusProfile({ ...(req.body || {}), name: nextName });
+        res.json(await radiusService.listRadiusProfiles());
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
@@ -559,8 +783,9 @@ router.put('/profiles/:id', async (req, res) => {
 
 router.delete('/profiles/:id', async (req, res) => {
     try {
-        await mikrotikApi.deletePppoeProfile(req.params.id);
-        res.json(await mikrotikApi.fetchPppoeProfiles());
+        const name = decodeURIComponent(req.params.id || '').trim();
+        await radiusService.deleteRadiusProfile(name);
+        res.json(await radiusService.listRadiusProfiles());
     } catch (error) {
         res.status(500).json({ message: error.message });
     }

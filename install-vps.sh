@@ -185,15 +185,105 @@ load_secret_from_example() {
   generate_secret
 }
 
+# Check if a UDP port is already bound on the host OR allocated by another Docker project
+is_udp_port_in_use_by_other() {
+  local port="$1"
+  local current_project="$2"
+
+  # 1. Check Docker containers belonging to OTHER compose projects
+  local other_match
+  other_match="$(docker ps -a --format '{{.Label "com.docker.compose.project"}}|{{.Ports}}' 2>/dev/null \
+    | awk -F'|' -v proj="$current_project" -v p=":${port}->" '$1 != proj && index($2, p) > 0 { print $1; exit }' || true)"
+  if [ -n "$other_match" ]; then
+    return 0
+  fi
+
+  # 2. Check host UDP sockets (if port is bound by host service or another non-compose container)
+  local own_port_bound
+  own_port_bound="$(docker ps --format '{{.Label "com.docker.compose.project"}}|{{.Ports}}' 2>/dev/null \
+    | awk -F'|' -v proj="$current_project" -v p=":${port}->" '$1 == proj && index($2, p) > 0 { print $1; exit }' || true)"
+  if [ -n "$own_port_bound" ]; then
+    # Already bound by THIS project (re-install / update), so it's safe to keep
+    return 1
+  fi
+
+  if command -v ss >/dev/null 2>&1; then
+    if ss -lunH 2>/dev/null | awk '{print $4}' | grep -Eq "(:|\\])${port}$"; then
+      return 0
+    fi
+  elif command -v netstat >/dev/null 2>&1; then
+    if netstat -lun 2>/dev/null | awk '{print $4}' | grep -Eq "(:|\\])${port}$"; then
+      return 0
+    fi
+  fi
+
+  return 1
+}
+
+find_free_radius_port_pair() {
+  local current_project="$1"
+  local auth_port=1812
+  local acct_port=1813
+  local max_port=1998
+
+  while [ "$auth_port" -le "$max_port" ]; do
+    acct_port=$((auth_port + 1))
+    if ! is_udp_port_in_use_by_other "$auth_port" "$current_project" \
+      && ! is_udp_port_in_use_by_other "$acct_port" "$current_project"; then
+      printf '%s %s' "$auth_port" "$acct_port"
+      return 0
+    fi
+    auth_port=$((auth_port + 2))
+  done
+
+  die "Tidak menemukan pasangan port UDP RADIUS bebas antara 1812-1999. Set RADIUS_AUTH_PORT dan RADIUS_ACCT_PORT secara manual."
+}
+
+# Prevent overwriting another Docker Compose project located in a different directory
+check_multi_instance_safety() {
+  local existing_dir
+  existing_dir="$(docker ps -a \
+    --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
+    --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null \
+    | grep -v '^$' | head -n 1 || true)"
+
+  if [ -n "$existing_dir" ] && [ "$existing_dir" != "$SCRIPT_DIR" ]; then
+    die "COMPOSE_PROJECT_NAME '${COMPOSE_PROJECT_NAME}' sudah dipakai oleh aplikasi lain di folder '${existing_dir}'. Gunakan nama folder berbeda atau jalankan dengan: APP_INSTANCE_NAME=nama_unik bash install-vps.sh"
+  fi
+
+  if docker network inspect "$PROXY_NETWORK_NAME" >/dev/null 2>&1; then
+    local conflict_container
+    conflict_container="$(docker ps --format '{{.Names}}|{{.Label "com.docker.compose.project"}}' 2>/dev/null | while IFS='|' read -r cname cproj; do
+      [ -n "$cname" ] || continue
+      if [ "$cproj" = "$COMPOSE_PROJECT_NAME" ]; then
+        continue
+      fi
+      if docker inspect -f '{{range $net, $cfg := .NetworkSettings.Networks}}{{if eq $net "'"$PROXY_NETWORK_NAME"'"}}{{range $cfg.Aliases}}{{println .}}{{end}}{{end}}{{end}}' "$cname" 2>/dev/null | grep -Fxq "$APP_INSTANCE_NAME"; then
+        printf '%s (%s)' "$cname" "${cproj:-unknown}"
+        break
+      fi
+    done || true)"
+
+    if [ -n "$conflict_container" ]; then
+      die "Hostname upstream '${APP_INSTANCE_NAME}' pada network '${PROXY_NETWORK_NAME}' sudah dipakai oleh container ${conflict_container}. Jalankan dengan: APP_INSTANCE_NAME=nama_unik bash install-vps.sh"
+    fi
+  fi
+}
+
 write_env_file() {
   cat > "$ENV_FILE" <<EOF
 COMPOSE_PROJECT_NAME=$(quote_env_value "$COMPOSE_PROJECT_NAME")
+COMPOSE_PROFILES=$(quote_env_value "$COMPOSE_PROFILES")
 APP_INSTANCE_NAME=$(quote_env_value "$APP_INSTANCE_NAME")
 PROXY_NETWORK_NAME=$(quote_env_value "$PROXY_NETWORK_NAME")
 UPDATER_UID=$(quote_env_value "$UPDATER_UID")
 UPDATER_GID=$(quote_env_value "$UPDATER_GID")
 DOCKER_GID=$(quote_env_value "$DOCKER_GID")
 UPDATER_SSH_DIR=$(quote_env_value "$UPDATER_SSH_DIR")
+
+START_LOCAL_RADIUS=$(quote_env_value "$START_LOCAL_RADIUS")
+RADIUS_AUTH_PORT=$(quote_env_value "$RADIUS_AUTH_PORT")
+RADIUS_ACCT_PORT=$(quote_env_value "$RADIUS_ACCT_PORT")
 
 NODE_ENV=production
 APP_HOST=$(quote_env_value "$APP_HOST")
@@ -275,6 +365,41 @@ main() {
   PROXY_NETWORK_NAME="$(sanitize_slug "$PROXY_NETWORK_NAME")"
   [ -n "$PROXY_NETWORK_NAME" ] || PROXY_NETWORK_NAME="proxy-network"
 
+  # Ensure this instance will NOT overwrite or collide with any existing app on this VPS
+  check_multi_instance_safety
+
+  START_LOCAL_RADIUS="$(load_value START_LOCAL_RADIUS "true")"
+  if [ "$START_LOCAL_RADIUS" = "true" ]; then
+    COMPOSE_PROFILES="radius"
+    local configured_auth configured_acct
+    configured_auth="$(load_value RADIUS_AUTH_PORT "")"
+    configured_acct="$(load_value RADIUS_ACCT_PORT "")"
+
+    if [ -n "$configured_auth" ] && [ -n "$configured_acct" ]; then
+      if is_udp_port_in_use_by_other "$configured_auth" "$COMPOSE_PROJECT_NAME" \
+        || is_udp_port_in_use_by_other "$configured_acct" "$COMPOSE_PROJECT_NAME"; then
+        die "Port UDP RADIUS ${configured_auth}/${configured_acct} sudah dipakai oleh instance/service lain. Set RADIUS_AUTH_PORT & RADIUS_ACCT_PORT ke port lain atau jalankan dengan START_LOCAL_RADIUS=false."
+      fi
+      RADIUS_AUTH_PORT="$configured_auth"
+      RADIUS_ACCT_PORT="$configured_acct"
+    else
+      read -r RADIUS_AUTH_PORT RADIUS_ACCT_PORT < <(find_free_radius_port_pair "$COMPOSE_PROJECT_NAME")
+    fi
+  else
+    COMPOSE_PROFILES=""
+    RADIUS_AUTH_PORT="$(load_value RADIUS_AUTH_PORT "1812")"
+    RADIUS_ACCT_PORT="$(load_value RADIUS_ACCT_PORT "1813")"
+  fi
+
+  if [ "${START_PROXY_MANAGER:-false}" = "true" ]; then
+    if [ -n "$COMPOSE_PROFILES" ]; then
+      COMPOSE_PROFILES="${COMPOSE_PROFILES},proxy"
+    else
+      COMPOSE_PROFILES="proxy"
+    fi
+    log "Proxy profile enabled."
+  fi
+
   UPDATER_UID="$(load_value UPDATER_UID "$(id -u)")"
   UPDATER_GID="$(load_value UPDATER_GID "$(id -g)")"
   if command -v getent >/dev/null 2>&1; then
@@ -323,14 +448,15 @@ main() {
   log "NPM upstream hostname: $APP_INSTANCE_NAME"
   log "NPM upstream port: 3002"
   log "WhatsApp session dir: $WA_SESSION_BASE_DIR"
+  if [ "$START_LOCAL_RADIUS" = "true" ]; then
+    log "Local FreeRADIUS UDP ports: Auth=${RADIUS_AUTH_PORT}/udp, Acct=${RADIUS_ACCT_PORT}/udp"
+  else
+    log "Local FreeRADIUS: DISABLED (menggunakan External RADIUS Server)"
+  fi
 
   ensure_proxy_network
 
   local compose_args=(--env-file docker.env -f docker-compose.vps.yml up -d --build)
-  if [ "${START_PROXY_MANAGER:-false}" = "true" ]; then
-    compose_args+=(--profile proxy)
-    log "Proxy profile enabled."
-  fi
 
   if ! docker compose "${compose_args[@]}"; then
     log "Warning: docker compose up failed. Retrying with --pull never (using local image cache)..."

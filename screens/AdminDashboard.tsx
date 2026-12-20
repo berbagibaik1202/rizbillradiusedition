@@ -20,17 +20,16 @@ import Settings from '~/screens/admin/Settings';
 import Transactions from '~/screens/admin/Transactions';
 import Whatsapp from '~/screens/admin/Whatsapp';
 import AcsDevices from '~/screens/admin/AcsDevices';
-import InterfaceTraffic from '~/screens/admin/InterfaceTraffic';
-import QueueTraffic from '~/screens/admin/QueueTraffic';
 import Reports from '~/screens/admin/Reports';
-import Remote from '~/screens/admin/Remote';
 import PPOBManagement from '~/screens/admin/PPOBManagement';
 import PPOBTransactions from '~/screens/admin/PPOBTransactions';
 import OltManagement from '~/screens/admin/OltManagement';
 import FiberCalculator from '~/screens/admin/FiberCalculator';
+import NasRadius from '~/screens/admin/NasRadius';
+import VpnManagement from '~/screens/admin/VpnManagement';
 import { AdminUser, formatRupiah } from '~/types';
 
-export type AdminPage = 'dashboard' | 'customers' | 'billing' | 'transactions' | 'reports' | 'packages' | 'complaints' | 'map' | 'odp' | 'odc' | 'fiber_calculator' | 'interface_traffic' | 'queue_traffic' | 'pppoe_users' | 'pppoe_active' | 'pppoe_profiles' | 'hotspot_users' | 'hotspot_profiles' | 'hotspot_vouchers' | 'hotspot_active' | 'users' | 'settings' | 'whatsapp' | 'acs_devices' | 'apiKey' | 'remote' | 'ppob_management' | 'ppob_transactions' | 'olt_management';
+export type AdminPage = 'dashboard' | 'customers' | 'billing' | 'transactions' | 'reports' | 'packages' | 'complaints' | 'map' | 'odp' | 'odc' | 'fiber_calculator' | 'nas_radius' | 'vpn_management' | 'pppoe_users' | 'pppoe_active' | 'pppoe_profiles' | 'hotspot_users' | 'hotspot_profiles' | 'hotspot_vouchers' | 'hotspot_active' | 'users' | 'settings' | 'whatsapp' | 'acs_devices' | 'apiKey' | 'ppob_management' | 'ppob_transactions' | 'olt_management';
 
 const AdminDashboard: React.FC<{ user: AdminUser }> = ({ user }) => {
     const [page, setPage] = useState<AdminPage>('dashboard');
@@ -178,7 +177,7 @@ const AdminDashboard: React.FC<{ user: AdminUser }> = ({ user }) => {
         const handleHashChange = () => {
             const pageNameOnly = window.location.hash.split('?')[0];
             const potentialPage = pageNameOnly.split('/')[1] as AdminPage;
-            const validPages: AdminPage[] = ['dashboard', 'customers', 'billing', 'transactions', 'reports', 'packages', 'complaints', 'map', 'odp', 'odc', 'fiber_calculator', 'interface_traffic', 'queue_traffic', 'pppoe_users', 'pppoe_active', 'pppoe_profiles', 'hotspot_users', 'hotspot_profiles', 'hotspot_vouchers', 'hotspot_active', 'users', 'settings', 'whatsapp', 'acs_devices', 'apiKey', 'remote', 'ppob_management', 'ppob_transactions', 'olt_management'];
+            const validPages: AdminPage[] = ['dashboard', 'customers', 'billing', 'transactions', 'reports', 'packages', 'complaints', 'map', 'odp', 'odc', 'fiber_calculator', 'nas_radius', 'vpn_management', 'pppoe_users', 'pppoe_active', 'pppoe_profiles', 'hotspot_users', 'hotspot_profiles', 'hotspot_vouchers', 'hotspot_active', 'users', 'settings', 'whatsapp', 'acs_devices', 'apiKey', 'ppob_management', 'ppob_transactions', 'olt_management'];
             setPage(validPages.includes(potentialPage) ? potentialPage : 'dashboard');
         };
         window.addEventListener('hashchange', handleHashChange);
@@ -207,8 +206,6 @@ const AdminDashboard: React.FC<{ user: AdminUser }> = ({ user }) => {
                 const odpIdParam = new URLSearchParams(window.location.hash.split('?')[1] || '').get('odpId');
                 return <FiberCalculator initialOdpId={odpIdParam} onBack={() => handleSetPage('odp')} />;
             }
-            case 'interface_traffic': return <InterfaceTraffic />;
-            case 'queue_traffic': return <QueueTraffic />;
             case 'pppoe_users': return <PppoeUsers />;
             case 'pppoe_active': return <PppoeActive />;
             case 'pppoe_profiles': return <PppoeProfiles />;
@@ -220,16 +217,17 @@ const AdminDashboard: React.FC<{ user: AdminUser }> = ({ user }) => {
             case 'settings': return <Settings />;
             case 'whatsapp': return <Whatsapp />;
             case 'acs_devices': return <AcsDevices />;
-            case 'remote': return <Remote />;
             case 'ppob_management': return <PPOBManagement />;
             case 'ppob_transactions': return <PPOBTransactions />;
             case 'olt_management': return <OltManagement />;
+            case 'nas_radius': return <NasRadius />;
+            case 'vpn_management': return <VpnManagement />;
             default: return <Dashboard setPage={handleSetPage} />;
         }
     };
 
     return (
-        <div className="flex h-screen w-full bg-gray-50 dark:bg-gray-900">
+        <div className="flex h-screen w-full bg-[#F8FAFC] dark:bg-[#0B0F19]">
             {isMobileSidebarOpen && (
                 <div 
                     className="fixed inset-0 bg-black/50 z-30 md:hidden"

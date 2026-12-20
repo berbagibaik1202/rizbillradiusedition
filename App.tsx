@@ -13,7 +13,7 @@ import NotificationBell from './components/admin/NotificationBell';
 
 type Route = 'admin' | 'login' | 'portal' | 'loading' | 'pay'; // Tambahkan rute 'pay'
 type Theme = 'light' | 'dark';
-type AdminPage = 'dashboard' | 'customers' | 'billing' | 'transactions' | 'reports' | 'packages' | 'complaints' | 'map' | 'odp' | 'odc' | 'fiber_calculator' | 'interface_traffic' | 'queue_traffic' | 'pppoe_users' | 'pppoe_active' | 'pppoe_profiles' | 'hotspot_users' | 'hotspot_profiles' | 'hotspot_vouchers' | 'hotspot_active' | 'users' | 'settings' | 'whatsapp' | 'acs_devices' | 'apiKey' | 'remote' | 'ppob_management' | 'ppob_transactions' | 'olt_management';
+type AdminPage = 'dashboard' | 'customers' | 'billing' | 'transactions' | 'reports' | 'packages' | 'complaints' | 'map' | 'odp' | 'odc' | 'fiber_calculator' | 'nas_radius' | 'vpn_management' | 'pppoe_users' | 'pppoe_active' | 'pppoe_profiles' | 'hotspot_users' | 'hotspot_profiles' | 'hotspot_vouchers' | 'hotspot_active' | 'users' | 'settings' | 'whatsapp' | 'acs_devices' | 'apiKey' | 'ppob_management' | 'ppob_transactions' | 'olt_management';
 
 const SESSION_KEY = 'rizkitechbill_session';
 const SESSION_DURATION = 7 * 24 * 60 * 60 * 1000; // 7 hari dalam milidetik
@@ -267,7 +267,7 @@ const App: React.FC = () => {
         }
 
         // Set page state for dashboards
-        const validAdminPages: AdminPage[] = ['dashboard', 'customers', 'billing', 'transactions', 'reports', 'packages', 'complaints', 'map', 'odp', 'odc', 'fiber_calculator', 'interface_traffic', 'queue_traffic', 'pppoe_users', 'pppoe_active', 'pppoe_profiles', 'hotspot_users', 'hotspot_profiles', 'hotspot_vouchers', 'hotspot_active', 'users', 'settings', 'whatsapp', 'acs_devices', 'apiKey', 'remote', 'ppob_management', 'ppob_transactions', 'olt_management'];
+        const validAdminPages: AdminPage[] = ['dashboard', 'customers', 'billing', 'transactions', 'reports', 'packages', 'complaints', 'map', 'odp', 'odc', 'fiber_calculator', 'nas_radius', 'vpn_management', 'pppoe_users', 'pppoe_active', 'pppoe_profiles', 'hotspot_users', 'hotspot_profiles', 'hotspot_vouchers', 'hotspot_active', 'users', 'settings', 'whatsapp', 'acs_devices', 'apiKey', 'ppob_management', 'ppob_transactions', 'olt_management'];
         const validTechnicianPages: TechnicianPage[] = ['tasks', 'customers', 'odp', 'odc'];
 
         if ((baseRoute === 'admin' && validAdminPages.includes(pageName as AdminPage)) || (baseRoute === 'technician' && validTechnicianPages.includes(pageName as TechnicianPage))) {
@@ -381,86 +381,108 @@ const App: React.FC = () => {
   const currentUser = loggedInAdmin || loggedInCustomer;
 
   return (
-    <div className="h-screen bg-gray-100 dark:bg-gray-900 text-gray-800 dark:text-gray-200 flex flex-col">
-      <header className="bg-white dark:bg-gray-800 shadow-md dark:shadow-none border-b border-transparent dark:border-gray-700 z-20 relative">
-        <nav className="container mx-auto px-2 py-3 flex justify-between items-center">
-          <div className="flex items-center space-x-0">
+    <div className="h-screen bg-[#F8FAFC] dark:bg-[#0B0F19] text-slate-900 dark:text-slate-100 flex flex-col">
+      <header className="bg-white/90 dark:bg-[#0F1523]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 z-20 relative">
+        <nav className="max-w-full mx-auto px-3 sm:px-5 py-2.5 flex justify-between items-center">
+          <div className="flex items-center space-x-2.5">
             {loggedInAdmin && (
               <button
-                className="p-2 rounded-md text-gray-500 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 md:hidden"
+                className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 md:hidden transition-colors"
                 aria-label="Open sidebar"
                 onClick={() => window.dispatchEvent(new CustomEvent('toggleAdminSidebar'))}
               >
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
                 </svg>
               </button>
             )}
             {appSettings?.app?.appLogoUrl || appLogo ? (
-              <img src={appSettings?.app?.appLogoUrl || appLogo} alt="App Logo" className="h-8 w-8 object-contain" />
+              <img src={appSettings?.app?.appLogoUrl || appLogo} alt="App Logo" className="h-8 w-8 rounded-lg object-contain" />
             ) : (
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-8 w-8 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18h.01M7 21h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
-              </svg>
+              <div className="h-8 w-8 rounded-lg bg-indigo-600 flex items-center justify-center text-white shadow-saas-xs">
+                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+                </svg>
+              </div>
             )}
-            <h1 className="text-xl font-bold text-gray-800 dark:text-gray-100">{appSettings?.app?.appName || 'ISP Billing Pro'}</h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-[16px] sm:text-[17px] font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+                {appSettings?.app?.appName || 'RizBill RADIUS'}
+              </h1>
+              <span className="hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/30">
+                RADIUS
+              </span>
+            </div>
           </div>
-          <div className="flex items-center space-x-4">
-             <button
+          <div className="flex items-center space-x-2.5 sm:space-x-3">
+            <button
               onClick={toggleTheme}
-              className="p-2 rounded-full text-gray-500 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium transition-colors"
               aria-label="Toggle theme"
+              title={theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
             >
               {theme === 'light' ? (
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path d="M17.293 13.293A8 8 0 016.707 2.707a8.001 8.001 0 1010.586 10.586z" /></svg>
+                <>
+                  <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 text-slate-600" viewBox="0 0 20 20" fill="currentColor"><path d="M17.293 13.293A8 8 0 016.707 2.707a8.001 8.001 0 1010.586 10.586z" /></svg>
+                  <span className="hidden sm:inline">Dark</span>
+                </>
               ) : (
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 2a1 1 0 011 1v1a1 1 0 11-2 0V3a1 1 0 011-1zm4 8a4 4 0 11-8 0 4 4 0 018 0zm-.464 4.95l.707.707a1 1 0 001.414-1.414l-.707-.707a1 1 0 00-1.414 1.414zm2.12-10.607a1 1 0 010 1.414l-.706.707a1 1 0 11-1.414-1.414l.707-.707a1 1 0 011.414 0zM17 11a1 1 0 100-2h-1a1 1 0 100 2h1zm-7 4a1 1 0 011 1v1a1 1 0 11-2 0v-1a1 1 0 011-1zM5.05 6.464A1 1 0 106.465 5.05l-.708-.707a1 1 0 00-1.414 1.414l.707.707zm-.707 7.072l.707-.707a1 1 0 10-1.414-1.414l-.707.707a1 1 0 101.414 1.414zM3 11a1 1 0 100-2H2a1 1 0 100 2h1z" clipRule="evenodd" /></svg>
+                <>
+                  <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 text-amber-400" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 2a1 1 0 011 1v1a1 1 0 11-2 0V3a1 1 0 011-1zm4 8a4 4 0 11-8 0 4 4 0 018 0zm-.464 4.95l.707.707a1 1 0 001.414-1.414l-.707-.707a1 1 0 00-1.414 1.414zm2.12-10.607a1 1 0 010 1.414l-.706.707a1 1 0 11-1.414-1.414l.707-.707a1 1 0 011.414 0zM17 11a1 1 0 100-2h-1a1 1 0 100 2h1zm-7 4a1 1 0 011 1v1a1 1 0 11-2 0v-1a1 1 0 011-1zM5.05 6.464A1 1 0 106.465 5.05l-.708-.707a1 1 0 00-1.414 1.414l.707.707zm-.707 7.072l.707-.707a1 1 0 10-1.414-1.414l-.707.707a1 1 0 101.414 1.414zM3 11a1 1 0 100-2H2a1 1 0 100 2h1z" clipRule="evenodd" /></svg>
+                  <span className="hidden sm:inline">Light</span>
+                </>
               )}
             </button>
             {loggedInAdmin ? (
-                <div className="flex items-center space-x-2">
+                <div className="flex items-center space-x-2.5">
                     <NotificationBell />
-                    <span className="text-sm text-gray-600 dark:text-gray-300 hidden sm:inline">
-                        Selamat Datang, <span className="font-semibold">{loggedInAdmin.username}</span> ({loggedInAdmin.role})
-                    </span>
+                    <div className="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-100/80 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70">
+                        <div className="h-6 w-6 rounded-full bg-indigo-600 text-white text-xs font-semibold flex items-center justify-center uppercase">
+                            {loggedInAdmin.username.slice(0, 1)}
+                        </div>
+                        <span className="text-xs text-slate-700 dark:text-slate-200">
+                            <span className="font-semibold">{loggedInAdmin.username}</span>
+                            <span className="text-slate-400 dark:text-slate-500 ml-1">({loggedInAdmin.role})</span>
+                        </span>
+                    </div>
                     <button
                         onClick={handleLogout}
-                        className="px-4 py-2 rounded-md text-sm font-medium bg-red-500 text-white hover:bg-red-600 transition-colors shadow-sm"
+                        className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-red-50 hover:text-red-600 hover:border-red-200 dark:hover:bg-red-950/40 dark:hover:text-red-400 dark:hover:border-red-900/50 transition-colors"
                     >
                         Logout
                     </button>
                 </div>
             ) : loggedInCustomer ? (
-                <div className="flex items-center space-x-3">
-                    <span className="text-sm text-gray-600 dark:text-gray-300 hidden sm:inline">
-                        Selamat Datang, <span className="font-semibold">{loggedInCustomer.name.split(' ')[0]}</span>
+                <div className="flex items-center space-x-2.5">
+                    <span className="text-xs text-slate-600 dark:text-slate-300 hidden sm:inline">
+                        Halo, <span className="font-semibold text-slate-900 dark:text-slate-100">{loggedInCustomer.name.split(' ')[0]}</span>
                     </span>
                     <button
                         onClick={handleLogout}
-                        className="px-2 py-2 rounded-md text-sm font-medium bg-red-500 text-white hover:bg-red-600 transition-colors shadow-sm"
+                        className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-red-50 hover:text-red-600 transition-colors"
                     >
                         Logout
                     </button>
                 </div>
             ) : (
-              (route !== 'pay') && // Jangan tampilkan tombol login jika di halaman pembayaran
+              (route !== 'pay') &&
               <>
                 <a
                   href="#admin"
-                  className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                     route === 'admin'
-                      ? 'bg-blue-600 text-white shadow'
-                      : 'text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700'
+                      ? 'bg-indigo-600 text-white shadow-saas-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
                   Admin | Reseller
                 </a>
                 <a
                   href="#login"
-                  className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                     route === 'login'
-                      ? 'bg-green-600 text-white shadow'
-                      : 'text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700'
+                      ? 'bg-emerald-600 text-white shadow-saas-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
                   Customer

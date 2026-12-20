@@ -2,7 +2,7 @@ import '../env.js';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import pool from '../db.js';
-import mikrotikApi from '../mikrotik-api.js';
+import radiusService from '../radiusService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -161,9 +161,9 @@ const main = async () => {
     const connection = await pool.getConnection();
 
     try {
-        const routerUsers = await mikrotikApi.fetchPppoeUsers({ includeActive: false });
+        const routerUsers = await radiusService.listRadiusUsers();
         if (!Array.isArray(routerUsers)) {
-            throw new Error('Failed to fetch a valid PPPoE user list from the router.');
+            throw new Error('Failed to fetch a valid PPPoE user list from RADIUS.');
         }
 
         const { uniqueUsers, duplicateCount } = deduplicateRouterUsers(routerUsers);

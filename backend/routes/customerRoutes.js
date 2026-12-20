@@ -3,7 +3,7 @@
 import express from 'express';
 import pool from '../db.js';
 import { getSettings, replacePlaceholders, generateNewCustomerId, dbDateTimeToLocalISO, formatRupiah, formatBillingPeriod, formatDateDisplay, dbDateToISO, toMySQLDatetime, dateToYMD } from '../utils.js';
-import mikrotikApi from '../mikrotik-api.js';
+import radiusService from '../radiusService.js';
 import whatsappService from '../whatsappService.js';
 import multer from 'multer';
 import path from 'path';
@@ -111,44 +111,38 @@ async function syncPppoeCacheProfile(queryable, username, profile) {
     await queryable.query('UPDATE pppoe_users SET profile = ? WHERE name = ?', [profile, normalizedUsername]);
 }
 
-async function resolveCustomerPppoeLink(connection, customer, preloadedRouterUsers = null) {
+async function resolveCustomerPppoeLink(connection, customer) {
     const customerId = normalizeCustomerId(customer?.id);
     const configuredUsername = normalizePppoeUsername(customer?.pppoeUsername);
-    const routerUsers = preloadedRouterUsers || await mikrotikApi.fetchPppoeUsers();
 
     let routerUser = null;
     if (configuredUsername) {
-        routerUser = routerUsers.find((u) => normalizePppoeUsername(u.name) === configuredUsername) || null;
-    }
-    if (!routerUser && customerId) {
-        routerUser = routerUsers.find((u) => normalizeCustomerId(u.comment) === customerId) || null;
+        const [rows] = await connection.query('SELECT * FROM pppoe_users WHERE name = ? LIMIT 1', [configuredUsername]);
+        routerUser = rows[0] || { id: configuredUsername, name: configuredUsername, profile: '', comment: customerId || '' };
+    } else if (customerId) {
+        const [rows] = await connection.query('SELECT * FROM pppoe_users WHERE comment = ? LIMIT 1', [customerId]);
+        routerUser = rows[0] || null;
     }
 
     if (!routerUser) {
-        return { username: configuredUsername, routerUser: null, routerUsers };
+        return { username: configuredUsername, routerUser: null };
     }
 
     const resolvedUsername = normalizePppoeUsername(routerUser.name);
-    const resolvedComment = normalizeCustomerId(routerUser.comment);
     if (resolvedUsername && resolvedUsername !== configuredUsername && customerId) {
         await connection.query('UPDATE customers SET pppoeUsername = ? WHERE id = ?', [resolvedUsername, customerId]);
     }
-
-    if (customerId && resolvedUsername && resolvedComment !== customerId) {
-        await mikrotikApi.updatePppoeUserCommentByName(resolvedUsername, customerId);
+    if (customerId && resolvedUsername && normalizeCustomerId(routerUser.comment) !== customerId) {
         await syncPppoeCacheComment(connection, resolvedUsername, customerId);
         routerUser = { ...routerUser, comment: customerId };
     }
 
-    return { username: resolvedUsername, routerUser, routerUsers };
+    return { username: resolvedUsername, routerUser };
 }
 
 
 /**
- * Synchronizes a customer's bonus voucher status based on their package eligibility and account status.
- * This is the single source of truth for voucher state.
- * @param {object} customer - The customer object (must include id, status, packageId).
- * @param {object} settings - The application settings object.
+ * Synchronizes a customer's bonus voucher status in RADIUS based on their package eligibility and account status.
  */
 async function syncBonusVoucher(customer, settings) {
     const bonusProfile = settings.billing.bonusVoucherProfile;
@@ -157,38 +151,28 @@ async function syncBonusVoucher(customer, settings) {
     }
 
     const eligiblePackages = settings.billing.bonusVoucherPackageIds || [];
-    // FIX: Pastikan packageId diperlakukan sebagai angka untuk pemeriksaan .includes().
     const isPackageEligible = eligiblePackages.length === 0 || eligiblePackages.includes(Number(customer.packageId));
 
     const voucherPrefix = settings.billing.bonusVoucherPrefix || 'bonus-';
     const bonusUsername = `${voucherPrefix}${customer.id.slice(-4)}`;
-    
-    const routerUsers = await mikrotikApi.fetchHotspotUsers();
-    const bonusUser = routerUsers.find(u => u.name === bonusUsername);
 
     if (isPackageEligible && (customer.status || '').trim() === 'Active') {
-        // Customer should have an active voucher
-        if (bonusUser) {
-            if (bonusUser.disabled) {
-                await mikrotikApi.enableHotspotUser(bonusUser.id);
-                console.log(`[Sync Voucher] Enabled bonus user ${bonusUsername} for active eligible customer ${customer.id}.`);
-            }
-        } else {
-            await mikrotikApi.addHotspotUser({
-                name: bonusUsername,
-                password: bonusUsername,
-                profile: bonusProfile,
-                comment: `Bonus for ${customer.id}`,
-                disabled: 'no'
-            });
-            console.log(`[Sync Voucher] Created and enabled bonus user ${bonusUsername} for active eligible customer ${customer.id}.`);
-        }
+        await radiusService.syncHotspotVoucherToRadius({
+            username: bonusUsername,
+            password: bonusUsername,
+            groupname: bonusProfile,
+        });
+        await radiusService.enableRadiusUser(bonusUsername);
+        await pool.query(
+            `INSERT INTO hotspot_users (id, name, password, profile, comment, disabled)
+             VALUES (?, ?, ?, ?, ?, 0)
+             ON DUPLICATE KEY UPDATE password = VALUES(password), profile = VALUES(profile), comment = VALUES(comment), disabled = 0`,
+            [bonusUsername, bonusUsername, bonusUsername, bonusProfile, `Bonus for ${customer.id}`]
+        );
+        console.log(`[Sync Voucher] Synced and enabled bonus user ${bonusUsername} in RADIUS for customer ${customer.id}.`);
     } else {
-        // Customer should have a disabled or non-existent voucher
-        if (bonusUser && !bonusUser.disabled) {
-            await mikrotikApi.disableHotspotUser(bonusUser.id);
-            console.log(`[Sync Voucher] Disabled bonus user ${bonusUsername} for inactive/ineligible customer ${customer.id}.`);
-        }
+        await radiusService.disableRadiusUser(bonusUsername).catch(() => {});
+        await pool.query('UPDATE hotspot_users SET disabled = 1 WHERE name = ?', [bonusUsername]).catch(() => {});
     }
 }
 
@@ -318,8 +302,14 @@ router.post('/affiliate/sell-voucher', async (req, res) => {
         const username = code;
         const password = code;
         
-        const routerResponse = await mikrotikApi.addHotspotUser({ name: username, password, profile: profile.name });
-        
+        await radiusService.syncHotspotVoucherToRadius({
+            username,
+            password,
+            rateLimit: profile.rateLimit || null,
+            sessionTimeoutSec: Number(profile.duration_minutes) > 0 ? Number(profile.duration_minutes) * 60 : null,
+            groupname: profile.name,
+        });
+
         const newVoucher = {
             username,
             password,
@@ -327,7 +317,7 @@ router.post('/affiliate/sell-voucher', async (req, res) => {
             duration_minutes: profile.duration_minutes,
             status: 'new',
             created_at: new Date(),
-            mikrotik_id: routerResponse.id,
+            mikrotik_id: username,
             sold_by_customer_id: customerId,
         };
         const [voucherInsertResult] = await connection.query('INSERT INTO hotspot_vouchers SET ?', newVoucher);
@@ -610,17 +600,19 @@ router.post('/', async (req, res) => {
             if (!pkg.pppoeProfile) return res.status(400).json({ message: 'The selected package does not have a linked PPPoE profile.' });
 
             const normalizedNewPppoeUsername = normalizePppoeUsername(newPppoeUsername);
-            await mikrotikApi.addPppoeUser({
-                name: newPppoeUsername,
+            await radiusService.syncPppoeUserToRadius({
+                username: normalizedNewPppoeUsername,
                 password: newPppoePassword,
-                profile: pkg.pppoeProfile,
-                comment: newId,
+                groupname: pkg.pppoeProfile,
             });
+            await pool.query(
+                `INSERT INTO pppoe_users (id, name, password, service, profile, comment, disabled)
+                 VALUES (?, ?, ?, 'pppoe', ?, ?, 0)
+                 ON DUPLICATE KEY UPDATE password = VALUES(password), profile = VALUES(profile), comment = VALUES(comment), disabled = 0`,
+                [normalizedNewPppoeUsername, normalizedNewPppoeUsername, newPppoePassword, pkg.pppoeProfile, newId]
+            );
             pppoeUsernameToSave = normalizedNewPppoeUsername;
-            await syncPppoeCacheComment(pool, pppoeUsernameToSave, newId);
-            await syncPppoeCacheProfile(pool, pppoeUsernameToSave, pkg.pppoeProfile);
         } else if (pppoeUsernameToSave) {
-            await mikrotikApi.updatePppoeUserCommentByName(pppoeUsernameToSave, newId);
             await syncPppoeCacheComment(pool, pppoeUsernameToSave, newId);
         }
 
@@ -702,42 +694,44 @@ router.put('/:id', async (req, res) => {
             const [[pkg]] = await connection.query('SELECT pppoeProfile FROM packages WHERE id = ?', [customerData.packageId]);
             if (!pkg || !pkg.pppoeProfile) throw new Error('Selected package or its PPPoE profile not found.');
             const normalizedNewPppoeUsername = normalizePppoeUsername(newPppoeUsername);
-            await mikrotikApi.addPppoeUser({ name: newPppoeUsername, password: newPppoePassword, profile: pkg.pppoeProfile, comment: id });
+            await radiusService.syncPppoeUserToRadius({
+                username: normalizedNewPppoeUsername,
+                password: newPppoePassword,
+                groupname: pkg.pppoeProfile,
+            });
+            await connection.query(
+                `INSERT INTO pppoe_users (id, name, password, service, profile, comment, disabled)
+                 VALUES (?, ?, ?, 'pppoe', ?, ?, 0)
+                 ON DUPLICATE KEY UPDATE password = VALUES(password), profile = VALUES(profile), comment = VALUES(comment), disabled = 0`,
+                [normalizedNewPppoeUsername, normalizedNewPppoeUsername, newPppoePassword, pkg.pppoeProfile, id]
+            );
             pppoeUsernameToSave = normalizedNewPppoeUsername;
-            await syncPppoeCacheComment(connection, pppoeUsernameToSave, id);
-            await syncPppoeCacheProfile(connection, pppoeUsernameToSave, pkg.pppoeProfile);
         }
-        
+
         if (pppoeUsernameToSave !== oldCustomer.pppoeUsername) {
             if (oldCustomer.pppoeUsername) {
-                await mikrotikApi.updatePppoeUserCommentByName(oldCustomer.pppoeUsername, '');
                 await syncPppoeCacheComment(connection, oldCustomer.pppoeUsername, '');
             }
             if (pppoeUsernameToSave) {
                 const [[otherCustomer]] = await connection.query('SELECT id FROM customers WHERE pppoeUsername = ? AND id != ?', [pppoeUsernameToSave, id]);
                 if (otherCustomer) await connection.query('UPDATE customers SET pppoeUsername = NULL WHERE id = ?', [otherCustomer.id]);
-                await mikrotikApi.updatePppoeUserCommentByName(pppoeUsernameToSave, id);
                 await syncPppoeCacheComment(connection, pppoeUsernameToSave, id);
             }
         } else if (pppoeUsernameToSave) {
-            await mikrotikApi.updatePppoeUserCommentByName(pppoeUsernameToSave, id);
             await syncPppoeCacheComment(connection, pppoeUsernameToSave, id);
         }
 
         const packageChanged = customerData.packageId && customerData.packageId !== oldCustomer.packageId;
         if (packageChanged && pppoeUsernameToSave) {
-            console.log(`[Customer Update] Package changed for customer ${id}. Updating MikroTik profile.`);
+            console.log(`[Customer Update] Package changed for customer ${id}. Updating RADIUS group.`);
             const [[newPackage]] = await connection.query('SELECT pppoeProfile FROM packages WHERE id = ?', [customerData.packageId]);
             if (newPackage && newPackage.pppoeProfile) {
-                const pppoeUsers = await mikrotikApi.fetchPppoeUsers();
-                const pppoeUserOnRouter = pppoeUsers.find(u => normalizePppoeUsername(u.name) === pppoeUsernameToSave);
-                if (pppoeUserOnRouter) {
-                    await mikrotikApi.updatePppoeUser(pppoeUserOnRouter.id, { profile: newPackage.pppoeProfile });
-                    await syncPppoeCacheProfile(connection, pppoeUsernameToSave, newPackage.pppoeProfile);
-                    await mikrotikApi.reconnectPppoeUser(pppoeUsernameToSave);
-                } else {
-                    console.warn(`[Customer Update] Could not find PPPoE user ${pppoeUsernameToSave} on router.`);
-                }
+                await radiusService.syncPppoeUserToRadius({
+                    username: pppoeUsernameToSave,
+                    groupname: newPackage.pppoeProfile,
+                });
+                await syncPppoeCacheProfile(connection, pppoeUsernameToSave, newPackage.pppoeProfile);
+                await radiusService.disconnectRadiusUser(pppoeUsernameToSave);
             }
         }
 
@@ -773,35 +767,38 @@ router.put('/:id', async (req, res) => {
         const newStatus = (customerData.status || '').trim();
 
         if (newStatus && newStatus !== oldStatus) {
-            const suspensionProfile = settings.billing.suspensionProfileName;
             const { username: linkedPppoeUsername, routerUser: pppoeUserOnRouter } = await resolveCustomerPppoeLink(
                 connection,
                 { id, pppoeUsername: pppoeUsernameToSave }
             );
-            if (pppoeUserOnRouter) {
-                 if (newStatus === 'Inactive') {
-                    await mikrotikApi.disablePppoeUser(pppoeUserOnRouter.id);
-                    await connection.query('UPDATE customers SET previousPppoeProfile = ? WHERE id = ?', [pppoeUserOnRouter.profile, id]);
+            if (linkedPppoeUsername) {
+                const currentProfile = pppoeUserOnRouter?.profile || '';
+                if (newStatus === 'Inactive') {
+                    await radiusService.disableRadiusUser(linkedPppoeUsername, settings.radius);
+                    await connection.query('UPDATE pppoe_users SET disabled = 1 WHERE name = ?', [linkedPppoeUsername]);
+                    await connection.query('UPDATE customers SET previousPppoeProfile = ? WHERE id = ?', [currentProfile, id]);
                 } else if (newStatus === 'Suspended') {
-                    if (!suspensionProfile) throw new Error('Suspension profile name is not configured in settings.');
-                    await mikrotikApi.enablePppoeUser(pppoeUserOnRouter.id);
-                    await connection.query('UPDATE customers SET previousPppoeProfile = ? WHERE id = ?', [pppoeUserOnRouter.profile, id]);
-                    await mikrotikApi.updatePppoeUser(pppoeUserOnRouter.id, { profile: suspensionProfile });
-                    await syncPppoeCacheProfile(connection, linkedPppoeUsername, suspensionProfile);
-                    await mikrotikApi.reconnectPppoeUser(linkedPppoeUsername);
+                    const isolirGroup = radiusService.normalizeRadiusSettings(settings.radius).isolirGroupName;
+                    await radiusService.enableRadiusUser(linkedPppoeUsername, settings.radius);
+                    await connection.query('UPDATE customers SET previousPppoeProfile = ? WHERE id = ?', [currentProfile, id]);
+                    await radiusService.isolateCustomerInRadius(linkedPppoeUsername, settings.radius);
+                    await syncPppoeCacheProfile(connection, linkedPppoeUsername, isolirGroup);
+                    await connection.query('UPDATE pppoe_users SET disabled = 0 WHERE name = ?', [linkedPppoeUsername]);
                 } else if (newStatus === 'Active') {
-                    await mikrotikApi.enablePppoeUser(pppoeUserOnRouter.id);
+                    await radiusService.enableRadiusUser(linkedPppoeUsername, settings.radius);
                     let targetProfile = String(oldCustomer.previousPppoeProfile || '').trim();
                     if (!targetProfile) {
                         const [[pkgForRestore]] = await connection.query('SELECT pppoeProfile FROM packages WHERE id = ?', [customerData.packageId || oldCustomer.packageId]);
                         targetProfile = String(pkgForRestore?.pppoeProfile || '').trim();
                     }
                     if (targetProfile) {
-                        await mikrotikApi.updatePppoeUser(pppoeUserOnRouter.id, { profile: targetProfile });
+                        await radiusService.restoreCustomerInRadius(linkedPppoeUsername, targetProfile, settings.radius);
                         await syncPppoeCacheProfile(connection, linkedPppoeUsername, targetProfile);
+                    } else {
+                        await radiusService.disconnectRadiusUser(linkedPppoeUsername, settings.radius);
                     }
+                    await connection.query('UPDATE pppoe_users SET disabled = 0 WHERE name = ?', [linkedPppoeUsername]);
                     await connection.query('UPDATE customers SET previousPppoeProfile = NULL WHERE id = ?', [id]);
-                    await mikrotikApi.reconnectPppoeUser(linkedPppoeUsername);
                 }
             }
         }
@@ -851,25 +848,21 @@ router.delete('/:id', async (req, res) => {
         
         const [[customer]] = await pool.query('SELECT pppoeUsername FROM customers WHERE id = ?', [id]);
         if (customer && customer.pppoeUsername) {
-            await mikrotikApi.updatePppoeUserCommentByName(customer.pppoeUsername, '');
             await syncPppoeCacheComment(pool, customer.pppoeUsername, '');
         }
 
-        // --- Delete Bonus Hotspot User ---
+        // --- Delete Bonus Hotspot User in RADIUS ---
         const settings = await getSettings();
         if (settings.billing.bonusVoucherProfile) {
             const voucherPrefix = settings.billing.bonusVoucherPrefix || 'bonus-';
             const bonusUsername = `${voucherPrefix}${id.slice(-4)}`;
-            
+
             try {
-                const routerHotspotUsers = await mikrotikApi.fetchHotspotUsers();
-                const bonusUser = routerHotspotUsers.find(u => u.name === bonusUsername);
-                if (bonusUser) {
-                    await mikrotikApi.deleteHotspotUser(bonusUser.id);
-                    console.log(`[Customer Delete] Deleted bonus hotspot user ${bonusUsername}.`);
-                }
-            } catch (mikrotikError) {
-                console.warn(`[Customer Delete] Could not delete bonus voucher ${bonusUsername} from router. It may not exist or the router may be offline. Error: ${mikrotikError.message}`);
+                await radiusService.deleteRadiusUser(bonusUsername);
+                await pool.query('DELETE FROM hotspot_users WHERE name = ?', [bonusUsername]);
+                console.log(`[Customer Delete] Deleted bonus hotspot user ${bonusUsername} from RADIUS.`);
+            } catch (radiusError) {
+                console.warn(`[Customer Delete] Could not delete bonus voucher ${bonusUsername} from RADIUS. Error: ${radiusError.message}`);
             }
         }
 
@@ -916,10 +909,9 @@ router.put('/:id/update-id', async (req, res) => {
         // Perbarui tabel pelanggan utama
         await connection.query('UPDATE customers SET id = ? WHERE id = ?', [newId, oldId]);
 
-        // Perbarui komentar di MikroTik dan tabel pppoe_users jika ada
+        // Perbarui komentar di tabel pppoe_users jika ada
         if (customerToUpdate && customerToUpdate.pppoeUsername) {
             await connection.query('UPDATE pppoe_users SET comment = ? WHERE comment = ?', [newId, oldId]);
-            await mikrotikApi.updatePppoeUserCommentByName(customerToUpdate.pppoeUsername, newId);
             await syncPppoeCacheComment(connection, customerToUpdate.pppoeUsername, newId);
         }
 
@@ -1336,24 +1328,21 @@ router.post('/bulk-status', async (req, res) => {
 
     try {
         const settings = await getSettings();
-        const suspensionProfile = settings.billing.suspensionProfileName;
-        
-        if (status === 'Suspended' && !suspensionProfile) {
-             return res.status(400).json({ message: 'Suspension profile name is not configured in settings.' });
-        }
-        
+        const isolirGroup = radiusService.normalizeRadiusSettings(settings.radius).isolirGroupName;
+
         const [customers] = await pool.query('SELECT id, pppoeUsername, status, previousPppoeProfile, packageId FROM customers WHERE id IN (?)', [ids]);
-        const routerUsers = await mikrotikApi.fetchPppoeUsers();
 
         for (const customer of customers) {
-            const { username: linkedPppoeUsername, routerUser: pppoeUser } = await resolveCustomerPppoeLink(pool, customer, routerUsers);
-            if (!pppoeUser) continue;
+            const { username: linkedPppoeUsername, routerUser: pppoeUser } = await resolveCustomerPppoeLink(pool, customer);
+            if (!linkedPppoeUsername) {
+                await pool.query('UPDATE customers SET status = ? WHERE id = ?', [status, customer.id]);
+                continue;
+            }
 
             if (status === 'Suspended' && customer.status !== 'Suspended') {
-                await pool.query('UPDATE customers SET status = ?, previousPppoeProfile = ? WHERE id = ?', [status, pppoeUser.profile, customer.id]);
-                await mikrotikApi.updatePppoeUser(pppoeUser.id, { profile: suspensionProfile });
-                await syncPppoeCacheProfile(pool, linkedPppoeUsername, suspensionProfile);
-                await mikrotikApi.reconnectPppoeUser(linkedPppoeUsername);
+                await pool.query('UPDATE customers SET status = ?, previousPppoeProfile = ? WHERE id = ?', [status, pppoeUser?.profile || '', customer.id]);
+                await radiusService.isolateCustomerInRadius(linkedPppoeUsername, settings.radius);
+                await syncPppoeCacheProfile(pool, linkedPppoeUsername, isolirGroup);
             } else if (status === 'Active' && customer.status === 'Suspended') {
                 let targetProfile = String(customer.previousPppoeProfile || '').trim();
                 if (!targetProfile) {
@@ -1361,16 +1350,17 @@ router.post('/bulk-status', async (req, res) => {
                     targetProfile = String(pkg?.pppoeProfile || '').trim();
                 }
                 if (targetProfile) {
-                    await mikrotikApi.updatePppoeUser(pppoeUser.id, { profile: targetProfile });
+                    await radiusService.restoreCustomerInRadius(linkedPppoeUsername, targetProfile, settings.radius);
                     await syncPppoeCacheProfile(pool, linkedPppoeUsername, targetProfile);
-                    await mikrotikApi.reconnectPppoeUser(linkedPppoeUsername);
+                } else {
+                    await radiusService.disconnectRadiusUser(linkedPppoeUsername, settings.radius);
                 }
                 await pool.query('UPDATE customers SET status = ?, previousPppoeProfile = NULL WHERE id = ?', [status, customer.id]);
             } else {
-                 await pool.query('UPDATE customers SET status = ? WHERE id = ?', [status, customer.id]);
+                await pool.query('UPDATE customers SET status = ? WHERE id = ?', [status, customer.id]);
             }
         }
-        
+
         res.json({ success: true, message: `Updated ${ids.length} customers to ${status}.` });
     } catch (e) {
         console.error('Error in bulk status update:', e);
@@ -1381,19 +1371,13 @@ router.post('/bulk-status', async (req, res) => {
 router.post('/repair-pppoe-links', async (req, res) => {
     try {
         const [customers] = await pool.query('SELECT id, pppoeUsername FROM customers');
-        const routerUsers = await mikrotikApi.fetchPppoeUsers();
+        const radiusUsers = await radiusService.listRadiusUsers();
 
-        const routerByUsername = new Map();
-        const routerByComment = new Map();
-
-        for (const user of routerUsers) {
+        const radiusByUsername = new Map();
+        for (const user of radiusUsers) {
             const username = normalizePppoeUsername(user.name);
-            const comment = normalizeCustomerId(user.comment);
-            if (username && !routerByUsername.has(username)) {
-                routerByUsername.set(username, user);
-            }
-            if (comment && !routerByComment.has(comment)) {
-                routerByComment.set(comment, user);
+            if (username && !radiusByUsername.has(username)) {
+                radiusByUsername.set(username, user);
             }
         }
 
@@ -1406,46 +1390,32 @@ router.post('/repair-pppoe-links', async (req, res) => {
         for (const customer of customers) {
             const customerId = normalizeCustomerId(customer.id);
             const storedUsername = normalizePppoeUsername(customer.pppoeUsername);
-            let routerUser = storedUsername ? routerByUsername.get(storedUsername) : null;
+            const radiusUser = storedUsername ? radiusByUsername.get(storedUsername) : null;
 
-            if (!routerUser && customerId) {
-                routerUser = routerByComment.get(customerId) || null;
-                const resolvedUsername = normalizePppoeUsername(routerUser?.name);
-                if (resolvedUsername && resolvedUsername !== storedUsername) {
-                    await pool.query('UPDATE customers SET pppoeUsername = ? WHERE id = ?', [resolvedUsername, customerId]);
-                    fixedUsernameCount += 1;
-                }
-            }
-
-            const resolvedUsername = normalizePppoeUsername(routerUser?.name);
-            if (!resolvedUsername || !routerUser) {
+            if (!storedUsername || !radiusUser) {
                 notFoundOnRouterCount += 1;
                 continue;
             }
 
-            if (seenUsernames.has(resolvedUsername) && storedUsername !== resolvedUsername) {
+            if (seenUsernames.has(storedUsername)) {
                 skippedConflictCount += 1;
                 continue;
             }
-            seenUsernames.add(resolvedUsername);
+            seenUsernames.add(storedUsername);
 
-            const currentComment = normalizeCustomerId(routerUser.comment);
-            if (customerId && currentComment !== customerId) {
-                await mikrotikApi.updatePppoeUserCommentByName(resolvedUsername, customerId);
-                fixedCommentCount += 1;
-            }
-            await syncPppoeCacheComment(pool, resolvedUsername, customerId);
+            await syncPppoeCacheComment(pool, storedUsername, customerId);
+            fixedCommentCount += 1;
         }
 
         res.json({
             success: true,
-            message: 'PPPoE link repair completed.',
+            message: 'PPPoE link repair completed (RADIUS).',
             fixedUsernameCount,
             fixedCommentCount,
             notFoundOnRouterCount,
             skippedConflictCount,
             totalCustomers: customers.length,
-            totalRouterUsers: routerUsers.length,
+            totalRouterUsers: radiusUsers.length,
         });
     } catch (error) {
         console.error('Error repairing PPPoE links:', error);
@@ -1463,27 +1433,22 @@ router.post('/bulk-delete', async (req, res) => {
         const [customers] = await pool.query('SELECT pppoeUsername FROM customers WHERE id IN (?)', [ids]);
         for (const customer of customers) {
             if (customer.pppoeUsername) {
-                await mikrotikApi.updatePppoeUserCommentByName(customer.pppoeUsername, '');
                 await syncPppoeCacheComment(pool, customer.pppoeUsername, '');
             }
         }
-        
-        // --- 2. Delete Bonus Vouchers ---
+
+        // --- 2. Delete Bonus Vouchers from RADIUS ---
         const settings = await getSettings();
         if (settings.billing.bonusVoucherProfile) {
             const voucherPrefix = settings.billing.bonusVoucherPrefix || 'bonus-';
             try {
-                const routerHotspotUsers = await mikrotikApi.fetchHotspotUsers();
                 for (const id of ids) {
                     const bonusUsername = `${voucherPrefix}${id.slice(-4)}`;
-                    const bonusUser = routerHotspotUsers.find(u => u.name === bonusUsername);
-                    if (bonusUser) {
-                        await mikrotikApi.deleteHotspotUser(bonusUser.id);
-                        console.log(`[Customer Bulk Delete] Deleted bonus hotspot user ${bonusUsername}.`);
-                    }
+                    await radiusService.deleteRadiusUser(bonusUsername);
+                    await pool.query('DELETE FROM hotspot_users WHERE name = ?', [bonusUsername]);
                 }
-            } catch (mikrotikError) {
-                console.warn(`[Customer Bulk Delete] An error occurred while trying to delete bonus vouchers from the router. The process will continue. Error: ${mikrotikError.message}`);
+            } catch (radiusError) {
+                console.warn(`[Customer Bulk Delete] Error deleting bonus vouchers from RADIUS: ${radiusError.message}`);
             }
         }
 
@@ -1631,8 +1596,8 @@ router.get('/:id/live-traffic', async (req, res) => {
         }
         
         const username = customer.pppoeUsername;
-        const traffic = await mikrotikApi.monitorTrafficForPppoeUser(username);
-        
+        const traffic = await radiusService.getRadiusUserTraffic(username);
+
         res.json(traffic);
 
     } catch (error) {
@@ -1757,55 +1722,48 @@ router.get('/my-bonus-voucher', async (req, res) => {
     const bonusUsername = `${voucherPrefix}${customerId.slice(-4)}`;
 
     try {
-        const hotspotUsers = await mikrotikApi.fetchHotspotUsers();
-        const bonusVoucher = hotspotUsers.find(u => u.name === bonusUsername);
-        
-        if (!bonusVoucher) {
+        const [[bonusRow]] = await pool.query('SELECT id, name, password, profile, comment, disabled FROM hotspot_users WHERE name = ? LIMIT 1', [bonusUsername]);
+        if (!bonusRow) {
             return res.json(null);
         }
-        
-        // Ensure password is included for display
-        if (!bonusVoucher.password) {
-            bonusVoucher.password = bonusVoucher.name;
-        }
 
-        res.json(bonusVoucher);
+        res.json({
+            ...bonusRow,
+            password: bonusRow.password || bonusRow.name,
+            disabled: bonusRow.disabled === 1,
+        });
     } catch (e) {
         console.error(`Error fetching bonus voucher for customer ${customerId}:`, e);
-        res.status(500).json({ message: e.message || "Failed to fetch bonus voucher from router." });
+        res.status(500).json({ message: e.message || "Failed to fetch bonus voucher." });
     }
 });
 
 
 // GET Bonus Voucher for a specific customer (for Admin)
 router.get('/:id/bonus-voucher', async (req, res) => {
-    // Basic role check for security
     if (req.user.role !== 'admin' && req.user.role !== 'technician' && req.user.role !== 'reseller') {
         return res.status(403).json({ message: 'Forbidden' });
     }
-    
+
     const { id: customerId } = req.params;
     const settings = await getSettings();
     const voucherPrefix = settings.billing.bonusVoucherPrefix || 'bonus-';
     const bonusUsername = `${voucherPrefix}${customerId.slice(-4)}`;
 
     try {
-        const hotspotUsers = await mikrotikApi.fetchHotspotUsers();
-        const bonusVoucher = hotspotUsers.find(u => u.name === bonusUsername);
-
-        if (!bonusVoucher) {
+        const [[bonusRow]] = await pool.query('SELECT id, name, password, profile, comment, disabled FROM hotspot_users WHERE name = ? LIMIT 1', [bonusUsername]);
+        if (!bonusRow) {
             return res.json(null);
         }
 
-        // Ensure password is included for display
-        if (!bonusVoucher.password) {
-            bonusVoucher.password = bonusVoucher.name;
-        }
-        
-        res.json(bonusVoucher);
+        res.json({
+            ...bonusRow,
+            password: bonusRow.password || bonusRow.name,
+            disabled: bonusRow.disabled === 1,
+        });
     } catch (e) {
         console.error(`Error fetching bonus voucher for customer ${customerId} by admin:`, e);
-        res.status(500).json({ message: e.message || "Failed to fetch bonus voucher from router." });
+        res.status(500).json({ message: e.message || "Failed to fetch bonus voucher." });
     }
 });
 
@@ -1828,48 +1786,48 @@ router.post('/:id/create-bonus-voucher', async (req, res) => {
         if (!customer) {
             return res.status(404).json({ message: 'Customer not found.' });
         }
-        
+
         const eligiblePackages = settings.billing.bonusVoucherPackageIds || [];
         const isPackageEligible = eligiblePackages.length === 0 || eligiblePackages.includes(Number(customer.packageId));
 
         if (!isPackageEligible) {
             return res.status(403).json({ message: "This customer's package is not eligible for a bonus voucher." });
         }
-        
+
         const voucherPrefix = settings.billing.bonusVoucherPrefix || 'bonus-';
         const bonusUsername = `${voucherPrefix}${customerId.slice(-4)}`;
         const bonusPassword = bonusUsername;
-        
-        // Check if user already exists on router
-        const routerUsers = await mikrotikApi.fetchHotspotUsers();
-        const existingUser = routerUsers.find(u => u.name === bonusUsername);
+
+        const [[existingUser]] = await pool.query('SELECT id FROM hotspot_users WHERE name = ? LIMIT 1', [bonusUsername]);
         if (existingUser) {
-            return res.status(409).json({ message: `A voucher named '${bonusUsername}' already exists on the router.` });
+            return res.status(409).json({ message: `A voucher named '${bonusUsername}' already exists.` });
         }
 
         const isDisabled = customer.status !== 'Active';
 
-        await mikrotikApi.addHotspotUser({
+        await radiusService.syncHotspotVoucherToRadius({
+            username: bonusUsername,
+            password: bonusPassword,
+            groupname: profile,
+        });
+        if (isDisabled) {
+            await radiusService.disableRadiusUser(bonusUsername);
+        }
+
+        await pool.query(
+            `INSERT INTO hotspot_users (id, name, password, profile, comment, disabled)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [bonusUsername, bonusUsername, bonusPassword, profile, `Bonus for ${customerId}`, isDisabled ? 1 : 0]
+        );
+
+        res.status(201).json({
+            id: bonusUsername,
             name: bonusUsername,
             password: bonusPassword,
-            profile: profile,
+            profile,
             comment: `Bonus for ${customerId}`,
-            disabled: isDisabled ? 'yes' : 'no'
+            disabled: isDisabled,
         });
-
-        // Fetch the newly created user to return its details
-        const updatedRouterUsers = await mikrotikApi.fetchHotspotUsers();
-        const newUser = updatedRouterUsers.find(u => u.name === bonusUsername);
-
-        if (!newUser) {
-            throw new Error("Failed to create voucher on router or could not retrieve it after creation.");
-        }
-        
-        if (!newUser.password) {
-            newUser.password = newUser.name;
-        }
-
-        res.status(201).json(newUser);
 
     } catch (error) {
         console.error(`Error creating bonus voucher for customer ${customerId}:`, error);
@@ -1896,27 +1854,31 @@ router.post('/sync-bonus-vouchers', async (req, res) => {
         }
         const [eligibleCustomers] = await pool.query(query, eligiblePackages);
 
-        const routerUsers = await mikrotikApi.fetchHotspotUsers();
-        const existingUsernames = new Set(routerUsers.map(u => u.name));
-        
+        const [existingRows] = await pool.query('SELECT name FROM hotspot_users');
+        const existingUsernames = new Set(existingRows.map(u => u.name));
+
         const voucherPrefix = settings.billing.bonusVoucherPrefix || 'bonus-';
         let createdCount = 0;
 
         for (const customer of eligibleCustomers) {
             const bonusUsername = `${voucherPrefix}${customer.id.slice(-4)}`;
             if (!existingUsernames.has(bonusUsername)) {
-                await mikrotikApi.addHotspotUser({
-                    name: bonusUsername,
+                await radiusService.syncHotspotVoucherToRadius({
+                    username: bonusUsername,
                     password: bonusUsername,
-                    profile: bonusProfile,
-                    comment: `Bonus for ${customer.id}`,
-                    disabled: 'no'
+                    groupname: bonusProfile,
                 });
+                await pool.query(
+                    `INSERT INTO hotspot_users (id, name, password, profile, comment, disabled)
+                     VALUES (?, ?, ?, ?, ?, 0)
+                     ON DUPLICATE KEY UPDATE profile = VALUES(profile), disabled = 0`,
+                    [bonusUsername, bonusUsername, bonusUsername, bonusProfile, `Bonus for ${customer.id}`]
+                );
                 createdCount++;
             }
         }
 
-        res.json({ message: `Sync complete. Created ${createdCount} new bonus vouchers for eligible active customers.` });
+        res.json({ message: `Sync complete. Created ${createdCount} new bonus vouchers in RADIUS for eligible active customers.` });
 
     } catch (error) {
         console.error("Error syncing bonus vouchers:", error);

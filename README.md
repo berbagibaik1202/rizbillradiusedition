@@ -1,6 +1,6 @@
 # RizBill RADIUS Edition (Multi-NAS PPPoE & Hotspot)
 
-Edisi khusus **RizkiTechBill** yang mendukung autentikasi dan manajemen jaringan berbasis **FreeRADIUS Multi-NAS** (PPPoE & Hotspot), **Isolir Profil + Redirect Halaman Isolir**, **CoA Disconnect (UDP 3799)**, serta fleksibel untuk **RADIUS Lokal (Docker)** maupun **External RADIUS Server**, tetap dengan dukungan mode **MikroTik API** dan **Hybrid**.
+Edisi khusus **RizkiTechBill** yang beroperasi murni berbasis **FreeRADIUS Multi-NAS** (PPPoE & Hotspot) tanpa koneksi langsung ke MikroTik API, lengkap dengan **Isolir Profil + Redirect Halaman Isolir**, **CoA Disconnect (UDP 3799)**, serta fleksibel untuk **RADIUS Lokal (Docker)** maupun **External RADIUS Server**.
 
 ---
 
@@ -30,21 +30,29 @@ Installer akan otomatis menyiapkan `docker.env`, database MariaDB, container apl
 > - **UDP `1813`** — RADIUS Accounting (`radacct` monitoring sesi online & traffic)
 > - *(Di sisi Router MikroTik)* **UDP `3799`** — RADIUS Incoming / CoA Disconnect (untuk isolir, buka isolir, dan ganti paket secara real-time)
 
+### Menjalankan Multi-Instance Aman di 1 VPS
+
+Installer sudah dilengkapi proteksi multi-instance otomatis sehingga **tidak akan menimpa aplikasi lain** (baik versi API maupun sesama RADIUS Edition):
+
+- **Isolasi otomatis per folder**: cukup clone ke folder berbeda (misal `rizbillradius-a`, `rizbillradius-b`). `APP_INSTANCE_NAME`, `COMPOSE_PROJECT_NAME`, volume database `mariadb-data`, network internal, dan folder `uploads`/`whatsapp_session` otomatis terpisah per instance.
+- **Anti-tabrakan project & alias NPM**: `install-vps.sh` mengecek apakah `COMPOSE_PROJECT_NAME` atau hostname alias pada `proxy-network` sudah dipakai aplikasi lain di folder berbeda — jika bentrok, installer berhenti aman tanpa menimpa.
+- **Auto-assign port UDP RADIUS bebas**: jika port `1812/1813` sudah dipakai instance pertama, instance kedua otomatis mendapatkan pasangan port bebas berikutnya (`1814/1815`, `1816/1817`, dst.) dan menyimpannya di `docker.env`.
+- **Opsi tanpa FreeRADIUS lokal (External RADIUS)**: jika beberapa instance memakai 1 server FreeRADIUS eksternal, jalankan:
+  ```bash
+  START_LOCAL_RADIUS=false bash install-vps.sh
+  ```
+
 ---
 
 ## Setup RADIUS & Multi-NAS Setelah Deploy
 
 1. Buka **Portal Admin -> Settings -> tab `RADIUS & Multi-NAS`**.
-2. Pilih **Mode Provisioning**:
-   - **Full RADIUS** — Semua operasi PPPoE, Hotspot, Isolir, & Monitoring sesi lewat RADIUS.
-   - **Hybrid (RADIUS + MikroTik API)** — Cocok saat masa migrasi bertahap.
-   - **MikroTik API Langsung** — Mode legacy single-router.
-3. Pilih **Lokasi Database FreeRADIUS**:
+2. Pilih **Lokasi Database FreeRADIUS**:
    - **Lokal** — Memakai container `freeradius` + `mariadb` yang sudah berjalan di VPS ini.
    - **Eksternal** — Isi `Host`, `Port`, `User`, `Password`, dan `Database` milik server FreeRADIUS eksternal Anda.
-4. Klik **Inisialisasi Skema FreeRADIUS** (membuat 8 tabel standar FreeRADIUS + grup `ISOLIR`).
-5. Tambahkan router MikroTik Anda pada bagian **Manajemen Multi-NAS** (`IP Router`, `Nama`, `Secret`, `CoA Port 3799`).
-6. Klik **Sync Paket & Pelanggan ke RADIUS**, lalu gunakan **Generator Script MikroTik** untuk copy-paste konfigurasi `/radius`, `/radius incoming`, PPP AAA, Hotspot, serta Firewall NAT halaman isolir ke masing-masing router MikroTik.
+3. Klik **Inisialisasi Skema FreeRADIUS** (membuat 8 tabel standar FreeRADIUS + grup `ISOLIR`).
+4. Tambahkan router MikroTik Anda pada bagian **Manajemen Multi-NAS** (`IP Router`, `Nama`, `Secret`, `CoA Port 3799`).
+5. Klik **Sync Paket & Pelanggan ke RADIUS**, lalu gunakan **Generator Script MikroTik** untuk copy-paste konfigurasi `/radius`, `/radius incoming`, PPP AAA, Hotspot, serta Firewall NAT halaman isolir ke masing-masing router MikroTik.
 
 ---
 

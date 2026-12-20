@@ -1,5 +1,5 @@
 import pool from '../db.js';
-import network from '../mikrotik-api.js';
+import radiusService from '../radiusService.js';
 import { getSettings } from '../utils.js';
 import { parseDeviceDetails } from '../parsers/acsdeviceparser.js';
 import { updateCustomerWlan } from '../services.js';
@@ -49,6 +49,38 @@ const acs = {
     },
     async updateWifi(customerId, updates) {
         return updateCustomerWlan(customerId, updates);
+    },
+};
+
+const network = {
+    async getNocSnapshot(username, includeTraffic = false) {
+        const cleanUser = String(username || '').trim();
+        if (!cleanUser) {
+            return { username: '', online: false, address: null, uptime: null, callerId: null, traffic: null };
+        }
+        const activeSessions = await radiusService.getActivePppoeSessions();
+        const session = activeSessions.find((s) => s.name === cleanUser) || null;
+        const traffic = includeTraffic ? await radiusService.getRadiusUserTraffic(cleanUser) : null;
+        return {
+            username: cleanUser,
+            online: Boolean(session),
+            address: session?.address || null,
+            uptime: session?.uptime || null,
+            callerId: session?.callerId || null,
+            nasIp: session?.nasIp || null,
+            traffic,
+        };
+    },
+    async pingNocCustomer(username) {
+        const snapshot = await this.getNocSnapshot(username, false);
+        return {
+            username: snapshot.username,
+            online: snapshot.online,
+            address: snapshot.address,
+            message: snapshot.online
+                ? `Pelanggan aktif di RADIUS (${snapshot.address || 'IP tidak tercatat'}).`
+                : 'Pelanggan sedang tidak memiliki sesi aktif di RADIUS.',
+        };
     },
 };
 

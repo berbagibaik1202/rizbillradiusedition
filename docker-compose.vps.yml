@@ -21,6 +21,8 @@ services:
     build:
       context: ./freeradius
       dockerfile: Dockerfile
+    profiles:
+      - radius
     restart: unless-stopped
     env_file:
       - ./docker.env
@@ -52,6 +54,9 @@ services:
       PORT: 3002
       APP_INSTANCE_NAME: ${APP_INSTANCE_NAME:-app}
       COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:-rizkitechbill}
+      START_LOCAL_RADIUS: ${START_LOCAL_RADIUS:-true}
+      RADIUS_AUTH_PORT: ${RADIUS_AUTH_PORT:-1812}
+      RADIUS_ACCT_PORT: ${RADIUS_ACCT_PORT:-1813}
       DB_HOST: mariadb
       DB_PORT: 3306
       WA_SESSION_BASE_DIR: ${WA_SESSION_BASE_DIR:-/app/whatsapp_sessions}

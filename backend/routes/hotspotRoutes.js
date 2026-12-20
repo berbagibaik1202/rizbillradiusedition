@@ -1,76 +1,58 @@
-
-
 import express from 'express';
 import pool from '../db.js';
-import mikrotikApi from '../mikrotik-api.js';
+import radiusService from '../radiusService.js';
 import { v4 as uuidv4 } from 'uuid';
 import { dbDateToISO, toMySQLDatetime, getSettings } from '../utils.js';
 
 const router = express.Router();
 
-// Helper to format active users from the router
-const formatActiveUsers = (users) => {
-    if (!Array.isArray(users)) return [];
-    // Explicitly map properties to match the frontend `HotspotActiveUser` type.
-    // This solves issues with MikroTik's `.id` and `kebab-case` properties.
-    return users.map(user => ({
-        id: user['.id'], // Correctly map the ID from '.id'
-        user: user.user,
-        address: user.address,
-        uptime: user.uptime,
-        bytesIn: parseInt(user['bytes-in'], 10) || 0, // Correctly access 'bytes-in'
-        bytesOut: parseInt(user['bytes-out'], 10) || 0, // Correctly access 'bytes-out'
-    }));
-};
+const fetchHotspotUsersWithActiveStatus = async () => {
+    const [[dbUsers], [vouchers], activeConnections] = await Promise.all([
+        pool.query('SELECT id, name, password, profile, comment, disabled FROM hotspot_users ORDER BY name ASC'),
+        pool.query('SELECT id, username, password, profile, status FROM hotspot_vouchers ORDER BY created_at DESC'),
+        radiusService.getActiveHotspotSessions().catch(() => []),
+    ]);
 
-// Helper to keep router calls from hanging forever. Returns fallback on timeout/error.
-const withTimeoutFallback = async (promise, fallback, timeoutMs = 7000, label = 'router-call') => {
-    let timedOut = false;
-    const timeoutPromise = new Promise(resolve => setTimeout(() => {
-        timedOut = true;
-        console.warn(`[Hotspot Users] ${label} timed out after ${timeoutMs}ms; returning fallback.`);
-        resolve(fallback);
-    }, timeoutMs));
+    const activeUsernames = new Set(activeConnections.map((c) => c.user));
+    const userMap = new Map();
 
-    try {
-        const data = await Promise.race([promise, timeoutPromise]);
-        return { data, timedOut, hadError: false };
-    } catch (err) {
-        console.warn(`[Hotspot Users] ${label} failed:`, err?.message || err);
-        return { data: fallback, timedOut, hadError: true };
+    for (const u of dbUsers) {
+        userMap.set(u.name, {
+            id: String(u.id || u.name),
+            name: u.name,
+            password: u.password || '',
+            profile: u.profile || '',
+            comment: u.comment || '',
+            disabled: u.disabled === 1 || u.disabled === true,
+            active: activeUsernames.has(u.name),
+        });
     }
-};
 
+    for (const v of vouchers) {
+        if (!userMap.has(v.username)) {
+            userMap.set(v.username, {
+                id: String(v.username),
+                name: v.username,
+                password: v.password || '',
+                profile: v.profile || '',
+                comment: `Voucher (${v.status})`,
+                disabled: v.status === 'expired',
+                active: activeUsernames.has(v.username),
+            });
+        }
+    }
+
+    return Array.from(userMap.values());
+};
 
 // --- Hotspot Users ---
 router.get('/users', async (req, res) => {
     try {
-        // Bound router calls so "unlucky" MikroTik instances don't hang the whole request.
-        const [routerUsersResult, activeConnectionsResult] = await Promise.all([
-            withTimeoutFallback(mikrotikApi.fetchHotspotUsers(), [], 7000, 'fetchHotspotUsers'),
-            withTimeoutFallback(mikrotikApi.fetchActiveHotspotConnections(), [], 7000, 'fetchActiveHotspotConnections')
-        ]);
-
-        const routerUsers = routerUsersResult.data || [];
-        const activeConnections = activeConnectionsResult.data || [];
-        const routerOnline = !(
-            routerUsersResult.timedOut ||
-            activeConnectionsResult.timedOut ||
-            routerUsersResult.hadError ||
-            activeConnectionsResult.hadError
-        );
-
-        if (!routerOnline) {
-            console.warn('[Hotspot Users] Router offline or unstable. Serving empty/partial user list.');
-        }
-
-        const activeUsernames = new Set(activeConnections.map(c => c.user));
-        const users = routerUsers.map(u => ({ ...u, active: activeUsernames.has(u.name) }));
-
-        res.setHeader('X-Router-Online', routerOnline ? 'true' : 'false').json(users);
+        const users = await fetchHotspotUsersWithActiveStatus();
+        res.setHeader('X-Router-Online', 'true').json(users);
     } catch (error) {
         console.error('[Hotspot Users] Unexpected error:', error);
-        res.status(200).json([]);
+        res.setHeader('X-Router-Online', 'false').status(200).json([]);
     }
 });
 
@@ -81,18 +63,20 @@ router.post('/users/bulk-delete', async (req, res) => {
     }
 
     try {
-        for (const id of ids) {
-            await mikrotikApi.deleteHotspotUser(id);
+        const [dbRows] = await pool.query('SELECT id, name FROM hotspot_users WHERE id IN (?) OR name IN (?)', [ids, ids]);
+        const usernames = new Set(ids.map((x) => String(x)));
+        for (const r of dbRows) {
+            if (r.name) usernames.add(String(r.name));
         }
 
-        // Fetch the updated list to send back
-        const [routerUsers, activeConnections] = await Promise.all([
-            mikrotikApi.fetchHotspotUsers(),
-            mikrotikApi.fetchActiveHotspotConnections()
-        ]);
-        const activeUsernames = new Set(activeConnections.map(c => c.user));
-        const users = routerUsers.map(u => ({ ...u, active: activeUsernames.has(u.name) }));
-        
+        for (const username of usernames) {
+            await radiusService.deleteRadiusUser(username);
+        }
+
+        await pool.query('DELETE FROM hotspot_users WHERE id IN (?) OR name IN (?)', [ids, Array.from(usernames)]);
+        await pool.query('DELETE FROM hotspot_vouchers WHERE username IN (?)', [Array.from(usernames)]);
+
+        const users = await fetchHotspotUsersWithActiveStatus();
         res.json(users);
     } catch (error) {
         console.error('Hotspot Bulk Delete Error:', error);
@@ -100,33 +84,30 @@ router.post('/users/bulk-delete', async (req, res) => {
     }
 });
 
-
 router.post('/users/:id/:action', async (req, res) => {
     const { id, action } = req.params;
     try {
+        const [[existing]] = await pool.query('SELECT id, name FROM hotspot_users WHERE id = ? OR name = ? LIMIT 1', [id, id]);
+        const username = existing?.name || id;
+
         if (action === 'enable') {
-            await mikrotikApi.enableHotspotUser(id);
+            await radiusService.enableRadiusUser(username);
+            await pool.query('UPDATE hotspot_users SET disabled = 0 WHERE id = ? OR name = ?', [id, username]);
         } else if (action === 'disable') {
-            await mikrotikApi.disableHotspotUser(id);
+            await radiusService.disableRadiusUser(username);
+            await pool.query('UPDATE hotspot_users SET disabled = 1 WHERE id = ? OR name = ?', [id, username]);
         } else {
             return res.status(400).json({ message: 'Invalid action.' });
         }
-        
-        const [routerUsers, activeConnections] = await Promise.all([
-            mikrotikApi.fetchHotspotUsers(),
-            mikrotikApi.fetchActiveHotspotConnections()
-        ]);
-        const activeUsernames = new Set(activeConnections.map(c => c.user));
-        const users = routerUsers.map(u => ({ ...u, active: activeUsernames.has(u.name) }));
+
+        const users = await fetchHotspotUsersWithActiveStatus();
         res.json(users);
     } catch (error) {
         res.status(500).json({ message: error.message || `Failed to ${action} user.` });
     }
 });
 
-
 // --- Hotspot Profiles ---
-// Fast, DB-only fetch for initial page load
 router.get('/profiles', async (req, res) => {
     try {
         const [profiles] = await pool.query(`
@@ -150,61 +131,19 @@ router.get('/profiles', async (req, res) => {
     }
 });
 
-// Slow, manual sync with router
+// Sync all Hotspot profiles in DB to FreeRADIUS radgroupreply/radgroupcheck
 router.post('/profiles/sync', async (req, res) => {
     try {
-        const [dbProfiles] = await pool.query('SELECT name, price, sellingPrice, duration_minutes FROM hotspot_profiles');
-        const priceMap = {};
-        for (const p of dbProfiles) {
-            if (!p || !p.name) continue;
-            if (!priceMap[p.name] || (p.sellingPrice && !priceMap[p.name].sellingPrice)) {
-                priceMap[p.name] = {
-                    price: p.price || 0,
-                    sellingPrice: p.sellingPrice || 0,
-                    duration_minutes: p.duration_minutes || null,
-                };
-            }
+        const [dbProfiles] = await pool.query('SELECT * FROM hotspot_profiles ORDER BY name ASC');
+        for (const profile of dbProfiles) {
+            await radiusService.syncHotspotProfileToRadius({
+                name: profile.name,
+                rateLimit: profile.rateLimit,
+                sharedUsers: profile.sharedUsers,
+                sessionTimeout: profile.duration_minutes ? Number(profile.duration_minutes) * 60 : null,
+            });
         }
 
-        const routerProfiles = await mikrotikApi.fetchHotspotProfiles();
-        
-        const connection = await pool.getConnection();
-        await connection.beginTransaction();
-        try {
-            const routerProfileNames = new Set(routerProfiles.map(p => p.name));
-            const [dbProfilesForDeletion] = await connection.query('SELECT name FROM hotspot_profiles');
-            for (const dbProfile of dbProfilesForDeletion) {
-                if (!routerProfileNames.has(dbProfile.name)) {
-                    await connection.query('DELETE FROM hotspot_profiles WHERE name = ?', [dbProfile.name]);
-                }
-            }
-            
-            if (routerProfiles.length > 0) {
-                const seenRouterNames = new Set();
-                for (const profile of routerProfiles) {
-                    if (!profile || !profile.name) continue;
-                    const normalizedName = profile.name.toLowerCase().trim();
-                    if (seenRouterNames.has(normalizedName)) continue;
-                    seenRouterNames.add(normalizedName);
-
-                    const localData = priceMap[profile.name] || { price: 0, sellingPrice: 0, duration_minutes: null };
-                    // Delete any existing rows for this profile name to eliminate duplicate entries
-                    await connection.query('DELETE FROM hotspot_profiles WHERE name = ?', [profile.name]);
-                    await connection.query(
-                        `INSERT INTO hotspot_profiles (id, name, rateLimit, sharedUsers, price, sellingPrice, duration_minutes) 
-                         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-                        [profile.id, profile.name, profile.rateLimit, profile.sharedUsers, localData.price, localData.sellingPrice, localData.duration_minutes]
-                    );
-                }
-            }
-            await connection.commit();
-        } catch (err) {
-            await connection.rollback();
-            throw err;
-        } finally {
-            connection.release();
-        }
-        
         const [profiles] = await pool.query(`
             SELECT 
                 COALESCE(MAX(hp.id), '') as id, 
@@ -221,29 +160,31 @@ router.post('/profiles/sync', async (req, res) => {
             ORDER BY hp.name
         `);
         res.json(profiles);
-
     } catch (error) {
         console.error('Hotspot Profile Sync Error:', error);
-        res.status(500).json({ message: error.message || 'Failed to sync profiles with router.' });
+        res.status(500).json({ message: error.message || 'Failed to sync profiles to RADIUS.' });
     }
 });
-
 
 router.post('/profiles', async (req, res) => {
     try {
         const { name, rateLimit, sharedUsers, price, sellingPrice, duration_minutes } = req.body;
-        await mikrotikApi.addHotspotProfile(req.body);
-        
-        const allRouterProfiles = await mikrotikApi.fetchHotspotProfiles();
-        const newProfileOnRouter = allRouterProfiles.find(p => p.name === name);
-        if (!newProfileOnRouter) {
-            throw new Error("Could not find newly created profile on router. It might have failed silently.");
+        const cleanName = String(name || '').trim();
+        if (!cleanName) {
+            return res.status(400).json({ message: 'Nama profile hotspot wajib diisi.' });
         }
 
-        await pool.query('DELETE FROM hotspot_profiles WHERE name = ?', [name]);
+        await radiusService.syncHotspotProfileToRadius({
+            name: cleanName,
+            rateLimit: rateLimit || '',
+            sharedUsers: sharedUsers || 1,
+            sessionTimeout: duration_minutes ? Number(duration_minutes) * 60 : null,
+        });
+
+        await pool.query('DELETE FROM hotspot_profiles WHERE name = ?', [cleanName]);
         await pool.query(
             'INSERT INTO hotspot_profiles (id, name, rateLimit, sharedUsers, price, sellingPrice, duration_minutes) VALUES (?, ?, ?, ?, ?, ?, ?)',
-            [newProfileOnRouter.id, name, rateLimit || '', sharedUsers || 1, price || 0, sellingPrice || 0, duration_minutes || null]
+            [cleanName, cleanName, rateLimit || '', sharedUsers || 1, price || 0, sellingPrice || 0, duration_minutes || null]
         );
         res.status(201).json({ success: true });
     } catch (error) {
@@ -253,20 +194,31 @@ router.post('/profiles', async (req, res) => {
 
 router.put('/profiles/:id', async (req, res) => {
     try {
-        const profilesBeforeUpdate = await mikrotikApi.fetchHotspotProfiles();
-        const profileToUpdate = profilesBeforeUpdate.find(p => p.id === req.params.id);
-        if (!profileToUpdate) {
-            return res.status(404).json({ message: 'Profile not found on router.' });
+        const key = decodeURIComponent(req.params.id || '').trim();
+        const [[existing]] = await pool.query('SELECT * FROM hotspot_profiles WHERE id = ? OR name = ? LIMIT 1', [key, key]);
+        if (!existing) {
+            return res.status(404).json({ message: 'Profile not found.' });
         }
 
-        await mikrotikApi.updateHotspotProfile(req.params.id, req.body);
-        
-        const { price, sellingPrice, rateLimit, sharedUsers, duration_minutes } = req.body;
+        const { name, price, sellingPrice, rateLimit, sharedUsers, duration_minutes } = req.body;
+        const nextName = String(name || existing.name).trim();
+
+        if (nextName !== existing.name) {
+            await radiusService.deleteRadiusProfile(existing.name);
+        }
+
+        await radiusService.syncHotspotProfileToRadius({
+            name: nextName,
+            rateLimit: rateLimit || '',
+            sharedUsers: sharedUsers || 1,
+            sessionTimeout: duration_minutes ? Number(duration_minutes) * 60 : null,
+        });
+
         await pool.query(
-            'UPDATE hotspot_profiles SET price = ?, sellingPrice = ?, rateLimit = ?, sharedUsers = ?, duration_minutes = ? WHERE name = ?',
-            [price || 0, sellingPrice || 0, rateLimit || '', sharedUsers || 1, duration_minutes || null, profileToUpdate.name]
+            'UPDATE hotspot_profiles SET id = ?, name = ?, price = ?, sellingPrice = ?, rateLimit = ?, sharedUsers = ?, duration_minutes = ? WHERE name = ?',
+            [nextName, nextName, price || 0, sellingPrice || 0, rateLimit || '', sharedUsers || 1, duration_minutes || null, existing.name]
         );
-        
+
         res.json({ success: true });
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -275,26 +227,23 @@ router.put('/profiles/:id', async (req, res) => {
 
 router.delete('/profiles/:id', async (req, res) => {
     try {
-        const profilesBeforeDelete = await mikrotikApi.fetchHotspotProfiles();
-        const profileToDelete = profilesBeforeDelete.find(p => p.id === req.params.id);
-        
-        await mikrotikApi.deleteHotspotProfile(req.params.id);
+        const key = decodeURIComponent(req.params.id || '').trim();
+        const [[existing]] = await pool.query('SELECT * FROM hotspot_profiles WHERE id = ? OR name = ? LIMIT 1', [key, key]);
+        const targetName = existing?.name || key;
 
-        if (profileToDelete) {
-            await pool.query('DELETE FROM hotspot_profiles WHERE name = ?', [profileToDelete.name]);
-        }
+        await radiusService.deleteRadiusProfile(targetName);
+        await pool.query('DELETE FROM hotspot_profiles WHERE id = ? OR name = ?', [key, targetName]);
         res.json({ success: true });
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
 });
 
-
-// --- Hotspot Active Users ---
+// --- Hotspot Active Users (Live from RADIUS radacct) ---
 router.get('/active', async (req, res) => {
     try {
-        const activeUsers = await mikrotikApi.fetchActiveHotspotConnections();
-        res.json(formatActiveUsers(activeUsers));
+        const activeUsers = await radiusService.getActiveHotspotSessions();
+        res.json(activeUsers);
     } catch (error) {
         res.status(500).json({ message: error.message || 'Failed to fetch active users.' });
     }
@@ -302,16 +251,15 @@ router.get('/active', async (req, res) => {
 
 router.post('/active/:id/kick', async (req, res) => {
     try {
-        await mikrotikApi.removeActiveHotspotUser(req.params.id);
-        // Give router a moment to update its list of active users
+        const activeId = decodeURIComponent(req.params.id || '');
+        await radiusService.kickRadiusSessionById(activeId);
         await new Promise(resolve => setTimeout(resolve, 1000));
-        const activeUsers = await mikrotikApi.fetchActiveHotspotConnections();
-        res.json(formatActiveUsers(activeUsers));
+        const activeUsers = await radiusService.getActiveHotspotSessions();
+        res.json(activeUsers);
     } catch (error) {
         res.status(500).json({ message: error.message || 'Failed to kick user.' });
     }
 });
-
 
 // --- Hotspot Vouchers ---
 router.get('/vouchers', async (req, res) => {
@@ -335,55 +283,48 @@ router.get('/vouchers', async (req, res) => {
 
 router.get('/vouchers/live-status', async (req, res) => {
     try {
-        // 1. Get live data from router
-        const [activeConnections, routerUsers] = await Promise.all([
-            mikrotikApi.fetchActiveHotspotConnections(),
-            mikrotikApi.fetchHotspotUsers(),
-        ]);
+        const activeConnections = await radiusService.getActiveHotspotSessions().catch(() => []);
+        const rPool = await radiusService.getRadiusPool();
+        const [uptimeRows] = await rPool.query(
+            'SELECT username, COALESCE(SUM(acctsessiontime), 0) AS totalSec FROM radacct GROUP BY username'
+        ).catch(() => [[]]);
 
         const liveDataMap = {};
-        // Map totalUptime from router user list
-        for (const routerUser of routerUsers) {
-            if (!liveDataMap[routerUser.name]) liveDataMap[routerUser.name] = {};
-            liveDataMap[routerUser.name].totalUptime = routerUser.totalUptime;
+        for (const row of uptimeRows) {
+            if (!row?.username) continue;
+            liveDataMap[row.username] = {
+                totalUptime: radiusService.formatUptimeSeconds(row.totalSec),
+                active: false,
+                uptime: null,
+            };
         }
-        // Map active status and session uptime from active connections list
         for (const activeUser of activeConnections) {
             if (!liveDataMap[activeUser.user]) liveDataMap[activeUser.user] = {};
             liveDataMap[activeUser.user].active = true;
             liveDataMap[activeUser.user].uptime = activeUser.uptime;
         }
 
-        // 2. Get all vouchers from DB
         const [vouchersFromDb] = await pool.query('SELECT * FROM hotspot_vouchers ORDER BY created_at DESC');
-
-        // Fetch settings to determine timezone
         const settings = await getSettings();
         const timezone = settings.app.timezone;
 
-        // 3. Merge and format
         const mergedVouchers = [];
         for (const voucher of vouchersFromDb) {
             const liveData = liveDataMap[voucher.username];
             let updatedVoucher = { ...voucher };
 
-            // Fallback for missed webhook: If router says a 'new' voucher is active, activate it in the DB.
             if (liveData?.active && voucher.status === 'new' && !voucher.first_used_at) {
-                console.log(`[Live Status Sync] Activating voucher ${voucher.username} (webhook fallback).`);
-                
-                // Use fixed time calculation in NodeJS to be timezone agnostic regarding DB server
+                console.log(`[Live Status Sync] Activating voucher ${voucher.username} from RADIUS accounting.`);
                 const now = new Date();
                 const expiresAt = new Date(now.getTime() + voucher.duration_minutes * 60000);
-                
                 const nowStr = toMySQLDatetime(now, timezone);
                 const expiresAtStr = toMySQLDatetime(expiresAt, timezone);
 
                 await pool.query(
-                    "UPDATE hotspot_vouchers SET status = 'active', first_used_at = ?, expires_at = ? WHERE id = ?", 
+                    "UPDATE hotspot_vouchers SET status = 'active', first_used_at = ?, expires_at = ? WHERE id = ?",
                     [nowStr, expiresAtStr, voucher.id]
                 );
 
-                // Update the local object before proceeding
                 updatedVoucher.status = 'active';
                 updatedVoucher.first_used_at = nowStr;
                 updatedVoucher.expires_at = expiresAtStr;
@@ -398,15 +339,14 @@ router.get('/vouchers/live-status', async (req, res) => {
                 uptime: liveData?.uptime || null,
                 totalUptime: liveData?.totalUptime || voucher.totalUptime || null,
             };
-            
-            // Re-apply expiration logic on the server to ensure consistency
+
             if (finalVoucherData.status === 'active' && finalVoucherData.expires_at && new Date(finalVoucherData.expires_at) <= new Date()) {
                 finalVoucherData.status = 'expired';
-                 if (voucher.status !== 'expired') {
+                if (voucher.status !== 'expired') {
                     await pool.query("UPDATE hotspot_vouchers SET status = 'expired' WHERE id = ?", [voucher.id]);
                 }
             }
-            
+
             mergedVouchers.push(finalVoucherData);
         }
 
@@ -417,52 +357,56 @@ router.get('/vouchers/live-status', async (req, res) => {
     }
 });
 
-// New endpoint for fetching total uptime for a single user
 router.get('/vouchers/:username/total-uptime', async (req, res) => {
     const { username } = req.params;
     if (!username) {
         return res.status(400).json({ message: "Username is required." });
     }
     try {
-        const routerUsers = await mikrotikApi.fetchHotspotUsers();
-        const user = routerUsers.find(u => u.name === username);
-        res.json({ totalUptime: user?.totalUptime || '0s' });
+        const rPool = await radiusService.getRadiusPool();
+        const [[row]] = await rPool.query(
+            'SELECT COALESCE(SUM(acctsessiontime), 0) AS totalSec FROM radacct WHERE username = ?',
+            [username]
+        );
+        res.json({ totalUptime: radiusService.formatUptimeSeconds(row?.totalSec || 0) });
     } catch (error) {
         console.error(`Error fetching total uptime for ${username}:`, error);
         res.status(500).json({ message: error.message || 'Failed to fetch total uptime.' });
     }
 });
 
-
 router.post('/vouchers/generate', async (req, res) => {
     const { count, profile, durationMinutes, usernameLength, prefix } = req.body;
     try {
         const settings = await getSettings();
         const timezone = settings.app.timezone;
+        const [[profileData]] = await pool.query('SELECT rateLimit FROM hotspot_profiles WHERE name = ? LIMIT 1', [profile]);
 
         const generatedVouchers = [];
         for (let i = 0; i < count; i++) {
             const randomPart = uuidv4().replace(/-/g, '');
             const username = (prefix || '') + randomPart.substring(0, usernameLength);
             const password = username;
-            
+
             const createdAt = new Date();
             const createdAtStr = toMySQLDatetime(createdAt, timezone);
 
-            const mikrotikUser = {
-                name: username, password, profile,
-                comment: `Voucher - ${Math.round(durationMinutes)}min`,
-            };
-            const result = await mikrotikApi.addHotspotUser(mikrotikUser);
-            
+            await radiusService.syncHotspotVoucherToRadius({
+                username,
+                password,
+                rateLimit: profileData?.rateLimit || null,
+                sessionTimeoutSec: Number(durationMinutes) > 0 ? Number(durationMinutes) * 60 : null,
+                groupname: profile || null,
+            });
+
             const [dbResult] = await pool.query(
-                'INSERT INTO hotspot_vouchers (username, password, profile, duration_minutes, status, created_at, mikrotik_id) VALUES (?, ?, ?, ?, ?, ?, ?)', 
-                [username, password, profile, durationMinutes, 'new', createdAtStr, result.id]
+                'INSERT INTO hotspot_vouchers (username, password, profile, duration_minutes, status, created_at, mikrotik_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [username, password, profile, durationMinutes, 'new', createdAtStr, username]
             );
-            
+
             generatedVouchers.push({
                 id: dbResult.insertId, username, password, profile, duration_minutes: durationMinutes,
-                status: 'new', created_at: createdAt.toISOString(), mikrotik_id: result.id,
+                status: 'new', created_at: createdAt.toISOString(), mikrotik_id: username,
                 first_used_at: null, expires_at: null, active: false
             });
         }
@@ -495,12 +439,12 @@ router.post('/vouchers/bulk-reseller', async (req, res) => {
             return res.status(404).json({ message: 'Reseller not found.' });
         }
 
-        const [[profileData]] = await connection.query('SELECT price, sellingPrice, duration_minutes FROM hotspot_profiles WHERE name = ?', [profileName]);
+        const [[profileData]] = await connection.query('SELECT price, sellingPrice, duration_minutes, rateLimit FROM hotspot_profiles WHERE name = ?', [profileName]);
         if (!profileData || profileData.price === null || profileData.sellingPrice === null) {
             await connection.rollback();
             return res.status(400).json({ message: 'This profile is not configured for sale.' });
         }
-        
+
         const basePrice = Number(profileData.price);
         const sellingPrice = Number(profileData.sellingPrice);
         const totalCost = basePrice * quantity;
@@ -509,7 +453,7 @@ router.post('/vouchers/bulk-reseller', async (req, res) => {
             await connection.rollback();
             return res.status(400).json({ message: `Insufficient balance. Required: ${totalCost}, Available: ${reseller.balance}` });
         }
-        
+
         const finalDuration = profileData.duration_minutes;
         const newlyCreatedVouchers = [];
 
@@ -519,17 +463,17 @@ router.post('/vouchers/bulk-reseller', async (req, res) => {
             const createdAt = new Date();
             const createdAtStr = toMySQLDatetime(createdAt, timezone);
 
-            const mikrotikUser = { 
-                name: username, 
-                password, 
-                profile: profileName, 
-                comment: `Resold by ${soldByUserId} (${finalDuration}m)` 
-            };
-            const result = await mikrotikApi.addHotspotUser(mikrotikUser);
+            await radiusService.syncHotspotVoucherToRadius({
+                username,
+                password,
+                rateLimit: profileData.rateLimit || null,
+                sessionTimeoutSec: Number(finalDuration) > 0 ? Number(finalDuration) * 60 : null,
+                groupname: profileName,
+            });
 
             const newVoucherData = {
                 username, password, profile: profileName, duration_minutes: finalDuration,
-                status: 'new', created_at: createdAtStr, mikrotik_id: result.id,
+                status: 'new', created_at: createdAtStr, mikrotik_id: username,
                 sold_by_user_id: soldByUserId
             };
             const [dbResult] = await connection.query('INSERT INTO hotspot_vouchers SET ?', newVoucherData);
@@ -547,16 +491,15 @@ router.post('/vouchers/bulk-reseller', async (req, res) => {
             newlyCreatedVouchers.push({
                 id: dbResult.insertId,
                 username, password, profile: profileName, duration_minutes: finalDuration,
-                status: 'new', created_at: createdAt.toISOString(), mikrotik_id: result.id,
+                status: 'new', created_at: createdAt.toISOString(), mikrotik_id: username,
                 first_used_at: null, expires_at: null, active: false,
                 sold_by_user_id: soldByUserId
             });
         }
-        
+
         await connection.query('UPDATE users SET balance = balance - ? WHERE id = ?', [totalCost, soldByUserId]);
 
         await connection.commit();
-
         res.status(201).json(newlyCreatedVouchers);
     } catch (error) {
         await connection.rollback();
@@ -577,13 +520,9 @@ router.post('/vouchers/manual', async (req, res) => {
         const settings = await getSettings();
         const timezone = settings.app.timezone;
 
-        const [[profileData]] = await pool.query('SELECT sellingPrice FROM hotspot_profiles WHERE name = ?', [profile]);
+        const [[profileData]] = await pool.query('SELECT sellingPrice, rateLimit FROM hotspot_profiles WHERE name = ?', [profile]);
         const sellingPrice = profileData ? profileData.sellingPrice : 0;
-        
-        const routerUsers = await mikrotikApi.fetchHotspotUsers();
-        if (routerUsers.some(u => u.name === username)) {
-            return res.status(409).json({ message: `Username "${username}" already exists on the router.` });
-        }
+
         const [[existingDbVoucher]] = await pool.query('SELECT id FROM hotspot_vouchers WHERE username = ?', [username]);
         if (existingDbVoucher) {
             return res.status(409).json({ message: `Username "${username}" already exists in the local database.` });
@@ -592,19 +531,21 @@ router.post('/vouchers/manual', async (req, res) => {
         const createdAt = new Date();
         const createdAtStr = toMySQLDatetime(createdAt, timezone);
 
-        const mikrotikUser = {
-            name: username, password, profile,
-            comment: `Voucher (Manual) - ${durationMinutes}min`,
-        };
-        const result = await mikrotikApi.addHotspotUser(mikrotikUser);
+        await radiusService.syncHotspotVoucherToRadius({
+            username,
+            password,
+            rateLimit: profileData?.rateLimit || null,
+            sessionTimeoutSec: Number(durationMinutes) > 0 ? Number(durationMinutes) * 60 : null,
+            groupname: profile,
+        });
 
         const newVoucherData = {
             username, password, profile, duration_minutes: durationMinutes,
-            status: 'new', created_at: createdAtStr, mikrotik_id: result.id
+            status: 'new', created_at: createdAtStr, mikrotik_id: username
         };
 
         const [dbResult] = await pool.query('INSERT INTO hotspot_vouchers SET ?', newVoucherData);
-        
+
         if (sellingPrice > 0) {
             await pool.query('INSERT INTO payments SET ?', {
                 id: `PAY-V-${Date.now()}`,
@@ -620,7 +561,7 @@ router.post('/vouchers/manual', async (req, res) => {
             id: dbResult.insertId, ...newVoucherData,
             created_at: createdAt.toISOString(), active: false
         };
-        
+
         res.status(201).json(responseVoucher);
     } catch (error) {
         console.error("Error creating manual voucher:", error);
@@ -647,7 +588,7 @@ router.post('/vouchers/manual-reseller', async (req, res) => {
             return res.status(404).json({ message: 'Reseller not found.' });
         }
 
-        const [[profileData]] = await connection.query('SELECT price, sellingPrice FROM hotspot_profiles WHERE name = ?', [profile]);
+        const [[profileData]] = await connection.query('SELECT price, sellingPrice, rateLimit FROM hotspot_profiles WHERE name = ?', [profile]);
         if (!profileData || profileData.price === null || profileData.sellingPrice === null) {
             await connection.rollback();
             return res.status(400).json({ message: 'This profile is not configured for sale.' });
@@ -666,12 +607,17 @@ router.post('/vouchers/manual-reseller', async (req, res) => {
         const createdAt = new Date();
         const createdAtStr = toMySQLDatetime(createdAt, timezone);
 
-        const mikrotikUser = { name: username, password, profile, comment: `Resold by ${soldByUserId}` };
-        const result = await mikrotikApi.addHotspotUser(mikrotikUser);
+        await radiusService.syncHotspotVoucherToRadius({
+            username,
+            password,
+            rateLimit: profileData.rateLimit || null,
+            sessionTimeoutSec: Number(durationMinutes) > 0 ? Number(durationMinutes) * 60 : null,
+            groupname: profile,
+        });
 
         const newVoucherData = {
             username, password, profile, duration_minutes: durationMinutes,
-            status: 'new', created_at: createdAtStr, mikrotik_id: result.id
+            status: 'new', created_at: createdAtStr, mikrotik_id: username
         };
         const [dbResult] = await connection.query('INSERT INTO hotspot_vouchers SET ?', newVoucherData);
 
@@ -688,11 +634,11 @@ router.post('/vouchers/manual-reseller', async (req, res) => {
         await connection.query('UPDATE users SET balance = balance - ? WHERE id = ?', [basePrice, soldByUserId]);
 
         await connection.commit();
-        
+
         const responseVoucher = {
             id: dbResult.insertId,
             username, password, profile, duration_minutes: durationMinutes,
-            status: 'new', created_at: createdAt.toISOString(), mikrotik_id: result.id,
+            status: 'new', created_at: createdAt.toISOString(), mikrotik_id: username,
             first_used_at: null, expires_at: null, active: false
         };
 
@@ -701,27 +647,26 @@ router.post('/vouchers/manual-reseller', async (req, res) => {
         await connection.rollback();
         console.error("Error creating reseller voucher:", error);
         res.status(500).json({ message: error.message || 'Failed to create reseller voucher.' });
+    } finally {
+        connection.release();
     }
 });
-
 
 router.delete('/vouchers/:id', async (req, res) => {
     const { id } = req.params;
     try {
         const [[voucher]] = await pool.query('SELECT * FROM hotspot_vouchers WHERE id = ?', [id]);
         if (!voucher) return res.status(404).json({ message: 'Voucher not found in DB.' });
-        
-        if (voucher.mikrotik_id) {
-            try {
-                await mikrotikApi.deleteHotspotUser(voucher.mikrotik_id);
-            } catch (e) {
-                console.warn(`Could not delete user ${voucher.mikrotik_id} from router (may already be deleted): ${e.message}`);
-            }
+
+        try {
+            await radiusService.deleteRadiusUser(voucher.username);
+        } catch (e) {
+            console.warn(`Could not delete voucher ${voucher.username} from RADIUS: ${e.message}`);
         }
         await pool.query('DELETE FROM hotspot_vouchers WHERE id = ?', [id]);
-        
+
         const [vouchersFromDb] = await pool.query('SELECT * FROM hotspot_vouchers ORDER BY created_at DESC');
-        const formattedVouchers = vouchersFromDb.map(v => ({...v, created_at: dbDateToISO(v.created_at)}));
+        const formattedVouchers = vouchersFromDb.map(v => ({ ...v, created_at: dbDateToISO(v.created_at) }));
         res.json(formattedVouchers);
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -736,80 +681,48 @@ router.post('/vouchers/bulk-delete', async (req, res) => {
     try {
         const [vouchers] = await pool.query('SELECT * FROM hotspot_vouchers WHERE id IN (?)', [ids]);
         for (const voucher of vouchers) {
-            if (voucher.mikrotik_id) {
-                try {
-                    await mikrotikApi.deleteHotspotUser(voucher.mikrotik_id);
-                } catch(e) {
-                     console.warn(`Could not delete user ${voucher.mikrotik_id} from router (may already be deleted): ${e.message}`);
-                }
+            try {
+                await radiusService.deleteRadiusUser(voucher.username);
+            } catch (e) {
+                console.warn(`Could not delete voucher ${voucher.username} from RADIUS: ${e.message}`);
             }
         }
         await pool.query('DELETE FROM hotspot_vouchers WHERE id IN (?)', [ids]);
         const [vouchersFromDb] = await pool.query('SELECT * FROM hotspot_vouchers ORDER BY created_at DESC');
-        const formattedVouchers = vouchersFromDb.map(v => ({...v, created_at: dbDateToISO(v.created_at)}));
+        const formattedVouchers = vouchersFromDb.map(v => ({ ...v, created_at: dbDateToISO(v.created_at) }));
         res.json(formattedVouchers);
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
 });
 
-// --- Sync Hotspot Users and Profiles with DB (optional, good for consistency) ---
+// --- Sync Hotspot Profiles & Vouchers to RADIUS ---
 router.post('/sync', async (req, res) => {
     try {
-        // Sync Users
-        const routerUsers = await mikrotikApi.fetchHotspotUsers();
-
-        // FIX: De-duplicate users coming from the router before inserting
-        const uniqueUsers = [];
-        const seenNames = new Set();
-        for (const user of routerUsers) {
-            if (!seenNames.has(user.name)) {
-                uniqueUsers.push(user);
-                seenNames.add(user.name);
-            } else {
-                console.warn(`[Hotspot Sync] Duplicate username '${user.name}' found on router. Skipping subsequent entry.`);
-            }
+        const [dbProfiles] = await pool.query('SELECT * FROM hotspot_profiles');
+        for (const profile of dbProfiles) {
+            await radiusService.syncHotspotProfileToRadius({
+                name: profile.name,
+                rateLimit: profile.rateLimit,
+                sharedUsers: profile.sharedUsers,
+                sessionTimeout: profile.duration_minutes ? Number(profile.duration_minutes) * 60 : null,
+            });
         }
 
-        await pool.query('TRUNCATE TABLE hotspot_users');
-        if (uniqueUsers.length > 0) {
-            const usersToInsert = uniqueUsers.map(u => [u.id, u.name, u.password, u.profile, u.comment, u.disabled ? 1 : 0]);
-            await pool.query('INSERT INTO hotspot_users (id, name, password, profile, comment, disabled) VALUES ?', [usersToInsert]);
-        }
-        
-        // Sync Profiles but preserve prices and avoid duplicates
-        const [dbProfiles] = await pool.query('SELECT name, price, sellingPrice, duration_minutes FROM hotspot_profiles');
-        const priceMap = {};
-        for (const p of dbProfiles) {
-            if (!p || !p.name) continue;
-            if (!priceMap[p.name] || (p.sellingPrice && !priceMap[p.name].sellingPrice)) {
-                priceMap[p.name] = {
-                    price: p.price || 0,
-                    sellingPrice: p.sellingPrice || 0,
-                    duration_minutes: p.duration_minutes || null,
-                };
-            }
+        const profileMap = new Map(dbProfiles.map((p) => [p.name, p]));
+        const [vouchers] = await pool.query("SELECT * FROM hotspot_vouchers WHERE status IN ('new', 'active')");
+        for (const v of vouchers) {
+            const prof = profileMap.get(v.profile);
+            await radiusService.syncHotspotVoucherToRadius({
+                username: v.username,
+                password: v.password,
+                rateLimit: prof?.rateLimit || null,
+                sessionTimeoutSec: Number(v.duration_minutes) > 0 ? Number(v.duration_minutes) * 60 : null,
+                groupname: v.profile || null,
+            });
         }
 
-        const routerProfiles = await mikrotikApi.fetchHotspotProfiles();
-        if (routerProfiles.length > 0) {
-            const seenRouterNames = new Set();
-            for (const profile of routerProfiles) {
-                if (!profile || !profile.name) continue;
-                const normalizedName = profile.name.toLowerCase().trim();
-                if (seenRouterNames.has(normalizedName)) continue;
-                seenRouterNames.add(normalizedName);
-
-                const localData = priceMap[profile.name] || { price: 0, sellingPrice: 0, duration_minutes: null };
-                await pool.query('DELETE FROM hotspot_profiles WHERE name = ?', [profile.name]);
-                await pool.query(
-                    `INSERT INTO hotspot_profiles (id, name, rateLimit, sharedUsers, price, sellingPrice, duration_minutes) 
-                     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-                    [profile.id, profile.name, profile.rateLimit, profile.sharedUsers, localData.price, localData.sellingPrice, localData.duration_minutes]
-                );
-            }
-        }
-        res.json({ success: true, message: `Synced ${uniqueUsers.length} users and ${routerProfiles.length} profiles.` });
+        res.json({ success: true, message: `Synced ${vouchers.length} vouchers and ${dbProfiles.length} profiles to RADIUS.` });
     } catch (error) {
         console.error("Hotspot Sync Error:", error);
         res.status(500).json({ success: false, message: error.message });
@@ -834,39 +747,17 @@ export const handleHotspotWebhook = async (req, res) => {
             return res.status(200).send('Webhook processed (non-voucher).');
         }
 
-        // KONDISI BARU: Validasi "Just-In-Time" untuk voucher yang kadaluarsa
-        // Ini menangani kasus di mana cron job gagal menonaktifkan voucher di MikroTik.
         if (voucher.status === 'expired' || (voucher.expires_at && new Date(voucher.expires_at) <= new Date())) {
-            console.warn(`[Hotspot Webhook] EXPIRED voucher ${username} attempted login. Executing disable and kick.`);
-
-            // Amankan dengan menonaktifkan dan menendang pengguna dari router
-            if (voucher.mikrotik_id) {
-                try {
-                    await mikrotikApi.disableHotspotUser(voucher.mikrotik_id);
-                    console.log(`[Hotspot Webhook] User ${username} (Mikrotik ID: ${voucher.mikrotik_id}) disabled on router.`);
-                } catch (e) {
-                    console.error(`[Hotspot Webhook] Failed to disable user ${username} via mikrotik_id ${voucher.mikrotik_id}:`, e.message);
-                }
+            console.warn(`[Hotspot Webhook] EXPIRED voucher ${username} attempted login. Executing RADIUS disable & CoA disconnect.`);
+            try {
+                await radiusService.disableRadiusUser(username);
+            } catch (e) {
+                console.error(`[Hotspot Webhook] Failed to disable/disconnect ${username} in RADIUS:`, e.message);
             }
 
-            const activeSessions = await mikrotikApi.fetchActiveHotspotConnections();
-            const session = activeSessions.find(s => s.user === username);
-
-            if (session) {
-                try {
-                    await mikrotikApi.removeActiveHotspotUser(session['.id']);
-                    console.log(`[Hotspot Webhook] Active session for ${username} (ID: ${session['.id']}) removed (kicked).`);
-                } catch (e) {
-                    console.error(`[Hotspot Webhook] Failed to kick session for ${username}:`, e.message);
-                }
-            }
-            
-            // Pastikan status DB adalah 'expired'
             if (voucher.status !== 'expired') {
                 await pool.query("UPDATE hotspot_vouchers SET status = 'expired' WHERE id = ?", [voucher.id]);
             }
-        
-        // KONDISI 1: Voucher baru digunakan pertama kali
         } else if (voucher.status === 'new' && !voucher.first_used_at) {
             console.log(`[Hotspot Webhook] First use detected for voucher: ${username}. Activating now.`);
             const now = new Date();
@@ -875,14 +766,12 @@ export const handleHotspotWebhook = async (req, res) => {
             const expiresAtStr = toMySQLDatetime(expiresAt, timezone);
 
             await pool.query(
-                "UPDATE hotspot_vouchers SET status = 'active', first_used_at = ?, expires_at = ? WHERE id = ?", 
+                "UPDATE hotspot_vouchers SET status = 'active', first_used_at = ?, expires_at = ? WHERE id = ?",
                 [nowStr, expiresAtStr, voucher.id]
             );
             console.log(`[Hotspot Webhook] Voucher ${username} activated. Expires at ${expiresAtStr}.`);
-        
-        // KONDISI 3: Voucher aktif dan belum kadaluarsa
         } else if (voucher.status === 'active') {
-             console.log(`[Hotspot Webhook] Login event for active (and valid) voucher: ${username}. No action needed.`);
+            console.log(`[Hotspot Webhook] Login event for active (and valid) voucher: ${username}. No action needed.`);
         }
 
         res.status(200).send('Webhook processed.');
@@ -891,6 +780,5 @@ export const handleHotspotWebhook = async (req, res) => {
         res.status(500).send('Internal Server Error');
     }
 };
-
 
 export default router;

@@ -14,6 +14,12 @@ const requireAdmin = (req, res, next) => {
 
 router.use(requireAdmin);
 
+// GET /api/radius/runtime-info - Report active UDP RADIUS ports for this instance
+router.get('/runtime-info', async (req, res) => {
+    const info = radiusService.getLocalRadiusPorts();
+    res.json({ success: true, ...info });
+});
+
 // POST /api/radius/test-connection
 router.post('/test-connection', async (req, res) => {
     try {
@@ -59,11 +65,25 @@ router.get('/nas', async (req, res) => {
     }
 });
 
-// POST /api/radius/nas - Create or update NAS router
+// POST /api/radius/nas - Create or update NAS router & return ROS v6/v7 setup scripts
 router.post('/nas', async (req, res) => {
     try {
         const nas = await radiusService.upsertNas(req.body || {});
-        res.status(201).json({ success: true, nas, message: `NAS ${nas.nasname} berhasil disimpan.` });
+        const settings = await getSettings();
+        const cfg = radiusService.normalizeRadiusSettings(settings?.radius);
+        const radiusServerIp = String(req.body?.radiusServerIp || settings?.app?.baseUrl?.replace(/^https?:\/\//, '').replace(/[:/].*$/, '') || '<IP-SERVER-RADIUS>').trim();
+        const scripts = radiusService.generateMikrotikRadiusScriptsBundle({
+            radiusServerIp,
+            radiusSecret: nas.secret,
+            nasIp: nas.nasname,
+            coaPort: nas.ports || cfg.defaultCoaPort,
+            isolirProfileName: cfg.isolirProfileName,
+            isolirPoolName: cfg.isolirPoolName,
+            isolirAddressList: cfg.isolirAddressList,
+            isolirRateLimit: cfg.isolirRateLimit,
+            isolirRedirectHost: cfg.isolirRedirectUrl || settings?.app?.baseUrl?.replace(/^https?:\/\//, '').replace(/\/.*$/, '') || '<IP-BILLING>',
+        });
+        res.status(201).json({ success: true, nas, scripts, message: `NAS ${nas.nasname} berhasil disimpan.` });
     } catch (error) {
         console.error('[RADIUS API] Failed saving NAS:', error);
         res.status(400).json({ success: false, message: error.message || 'Gagal menyimpan NAS.' });
@@ -215,21 +235,38 @@ router.post('/vouchers/generate', async (req, res) => {
     }
 });
 
-// GET /api/radius/mikrotik-script - Generate copy-paste RouterOS RADIUS setup script
+// GET /api/radius/mikrotik-script - Generate copy-paste RouterOS v6 & v7 RADIUS setup scripts
 router.get('/mikrotik-script', async (req, res) => {
     try {
         const settings = await getSettings();
         const cfg = radiusService.normalizeRadiusSettings(settings?.radius);
-        const script = radiusService.generateMikrotikRadiusScript({
+        const localPorts = radiusService.getLocalRadiusPorts();
+        const authPort = Number(req.query.authPort || localPorts.authPort) || localPorts.authPort;
+        const acctPort = Number(req.query.acctPort || localPorts.acctPort) || localPorts.acctPort;
+        const coaPort = Number(req.query.coaPort || cfg.defaultCoaPort) || cfg.defaultCoaPort;
+        const bundle = radiusService.generateMikrotikRadiusScriptsBundle({
             radiusServerIp: String(req.query.radiusServerIp || '<IP-SERVER-RADIUS>').trim(),
             radiusSecret: String(req.query.radiusSecret || '<SECRET-NAS>').trim(),
-            coaPort: cfg.defaultCoaPort,
+            nasIp: String(req.query.nasIp || '').trim(),
+            authPort,
+            acctPort,
+            coaPort,
             isolirProfileName: cfg.isolirProfileName,
             isolirPoolName: cfg.isolirPoolName,
             isolirAddressList: cfg.isolirAddressList,
+            isolirRateLimit: cfg.isolirRateLimit,
             isolirRedirectHost: cfg.isolirRedirectUrl || settings?.app?.baseUrl?.replace(/^https?:\/\//, '').replace(/\/.*$/, '') || '<IP-BILLING>',
         });
-        res.json({ success: true, script });
+        res.json({
+            success: true,
+            script: bundle.ros7,
+            ros6: bundle.ros6,
+            ros7: bundle.ros7,
+            authPort: bundle.authPort,
+            acctPort: bundle.acctPort,
+            coaPort: bundle.coaPort,
+            isCustomPort: bundle.isCustomPort,
+        });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message || 'Gagal membuat script MikroTik.' });
     }

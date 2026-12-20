@@ -25,7 +25,7 @@ import {
 
 import { suspendCustomer, restoreCustomerProfile } from './services.js';
 import whatsappService from './whatsappService.js';
-import mikrotikApi from './mikrotik-api.js';
+import radiusService from './radiusService.js';
 import { handleWhatsappMessage } from './routes/chatbotRoutes.js';
 import { recordCashMutation } from './cashMutationService.js';
 import { sendInvoiceEmailNotification } from './emailService.js';
@@ -653,26 +653,12 @@ export const runHotspotMaintenance = async () => {
 
         if (expiredVouchers.length > 0) {
             console.log(`[Hotspot Cron] Ditemukan ${expiredVouchers.length} voucher kadaluarsa.`);
-            const activeSessions = await mikrotikApi.fetchActiveHotspotConnections();
-            const routerUsers = await mikrotikApi.fetchHotspotUsers();
 
             for (const v of expiredVouchers) {
-                const routerUser = routerUsers.find(u => u.name === v.username);
-                if (routerUser) {
-                    try {
-                        await mikrotikApi.disableHotspotUser(routerUser.id);
-                    } catch (e) {}
-                } else if (v.mikrotik_id) {
-                    try {
-                        await mikrotikApi.disableHotspotUser(v.mikrotik_id);
-                    } catch (e) {}
-                }
-
-                const session = activeSessions.find(x => x.user === v.username);
-                if (session) {
-                    try {
-                        await mikrotikApi.removeActiveHotspotUser(session['.id']);
-                    } catch (e) {}
+                try {
+                    await radiusService.disableRadiusUser(v.username);
+                } catch (e) {
+                    console.warn(`[Hotspot Cron] Failed disabling expired voucher '${v.username}' in RADIUS:`, e.message);
                 }
 
                 await pool.query(`UPDATE hotspot_vouchers SET status='expired' WHERE id=?`, [v.id]);

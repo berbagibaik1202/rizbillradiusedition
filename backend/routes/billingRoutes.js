@@ -7,7 +7,7 @@ import { dbDateToISO, getSettings, calculateBillingDetails, replacePlaceholders,
 import tripayService from '../tripayService.js';
 import whatsappService from '../whatsappService.js';
 import { restoreCustomerProfile } from '../services.js';
-import mikrotikApi from '../mikrotik-api.js';
+import radiusService from '../radiusService.js';
 import { recordCashMutation, getCashSummary } from '../cashMutationService.js';
 import { sendInvoiceEmailNotification } from '../emailService.js';
 
@@ -717,18 +717,20 @@ router.post('/generate-monthly', async (req, res) => {
                     packageForBilling = newPackage;
                     
                     try {
-                        const routerUsers = await mikrotikApi.fetchPppoeUsers();
-                        const pppoeUser = routerUsers.find(u => u.name === customer.pppoeUsername);
-                        if (pppoeUser && newPackage.pppoeProfile) {
-                            await mikrotikApi.updatePppoeUser(pppoeUser.id, { profile: newPackage.pppoeProfile });
-                            await mikrotikApi.reconnectPppoeUser(customer.pppoeUsername);
+                        if (newPackage.pppoeProfile) {
+                            await radiusService.syncPppoeUserToRadius({
+                                username: customer.pppoeUsername,
+                                groupname: newPackage.pppoeProfile,
+                            });
+                            await radiusService.disconnectRadiusUser(customer.pppoeUsername);
+                            await pool.query('UPDATE pppoe_users SET profile = ? WHERE name = ?', [newPackage.pppoeProfile, customer.pppoeUsername]);
                         }
                         if (settings.billing.whatsappNotificationsEnabled && settings.whatsapp.packageChanged && customer.phone) {
                             const message = replacePlaceholders(settings.whatsapp.packageChanged, { customerName: customer.name, newPackageName: newPackage.name });
                             await whatsappService.sendMessage(customer.phone, message);
                         }
-                    } catch (mikrotikError) {
-                        console.error(`[Billing] Failed to update MikroTik for package change:`, mikrotikError);
+                    } catch (radiusError) {
+                        console.error(`[Billing] Failed to update RADIUS for package change:`, radiusError);
                     }
                 }
             }

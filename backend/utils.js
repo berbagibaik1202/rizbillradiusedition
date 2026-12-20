@@ -3,11 +3,23 @@ import pool from './db.js';
 const DEFAULT_TIMEZONE = process.env.APP_TIMEZONE || 'Asia/Jakarta';
 
 export const defaultSettings = {
-    mikrotik: {
-        host: '',
-        user: '',
-        password: '',
-        port: 8728,
+    radius: {
+        mode: 'radius',
+        connectionType: 'local',
+        externalDb: {
+            host: '',
+            port: 3306,
+            user: '',
+            password: '',
+            database: 'radius',
+        },
+        isolirGroupName: 'ISOLIR',
+        isolirProfileName: 'ISOLIR',
+        isolirPoolName: 'pool-isolir',
+        isolirAddressList: 'ISOLIR',
+        isolirRateLimit: '128k/128k',
+        isolirRedirectUrl: '',
+        defaultCoaPort: 3799,
     },
     tripay: {
         apiKey: '',

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Card from '../../components/common/Card';
 import DeleteConfirmationModal from '../../components/common/DeleteConfirmationModal';
+import PppoeImportRadiusModal from '../../components/admin/PppoeImportRadiusModal';
 import { PppoeUser, PppoeProfile, Customer, PppoeSyncJob } from '../../types';
 import { fetchWithAuth } from '~/components/api';
 
@@ -118,6 +119,8 @@ const UserFormModal: React.FC<UserFormModalProps> = ({ isOpen, onClose, onSave, 
 // --- Main Component ---
 const PppoeUsers: React.FC = () => {
     const [users, setUsers] = useState<PppoeUser[]>([]);
+    const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+    const [isExporting, setIsExporting] = useState<string | null>(null);
     const [profiles, setProfiles] = useState<PppoeProfile[]>([]);
     const [customers, setCustomers] = useState<Customer[]>([]);
     const [isLoading, setIsLoading] = useState(true);
@@ -507,6 +510,32 @@ const PppoeUsers: React.FC = () => {
         }
     };
 
+    const handleExportUsers = async (format: 'rsc' | 'csv') => {
+        setIsExporting(format);
+        setError(null);
+        try {
+            const res = await fetchWithAuth(`${API_URL}/pppoe/users/export?format=${format}`);
+            if (!res.ok) {
+                const errData = await res.json().catch(() => ({}));
+                throw new Error(errData.message || 'Gagal mengexport PPPoE users.');
+            }
+            const blob = await res.blob();
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            const dateStamp = new Date().toISOString().slice(0, 10);
+            a.href = url;
+            a.download = format === 'csv' ? `pppoe-users-${dateStamp}.csv` : `pppoe-users-mikrotik-${dateStamp}.rsc`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            window.URL.revokeObjectURL(url);
+        } catch (err: any) {
+            setError(err.message || 'Gagal mengexport PPPoE users.');
+        } finally {
+            setIsExporting(null);
+        }
+    };
+
     const handleDeleteSelected = () => {
         if (selectedUsers.length > 0) {
             setDeletingMode('bulk');
@@ -545,6 +574,12 @@ const PppoeUsers: React.FC = () => {
                 profiles={profiles}
                 isSaving={isSaving}
             />
+            <PppoeImportRadiusModal
+                isOpen={isImportModalOpen}
+                onClose={() => setIsImportModalOpen(false)}
+                profiles={profiles}
+                onImported={() => fetchInitialData()}
+            />
             <DeleteConfirmationModal
                 isOpen={deletingMode !== null}
                 onClose={() => { setDeletingUser(null); setDeletingMode(null); }}
@@ -556,7 +591,32 @@ const PppoeUsers: React.FC = () => {
 
             <div className="flex justify-between items-center flex-wrap gap-4">
                 <h2 className="text-2xl font-bold text-gray-800 dark:text-gray-100">PPPoE Users</h2>
-                <div className="flex space-x-2">
+                <div className="flex flex-wrap gap-2">
+                    <button
+                        type="button"
+                        onClick={() => setIsImportModalOpen(true)}
+                        className="bg-indigo-600 text-white px-4 py-2 rounded-md hover:bg-indigo-700 font-semibold shadow-sm transition-colors"
+                    >
+                        Import Backup (.rsc / CSV)
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => handleExportUsers('rsc')}
+                        disabled={!!isExporting}
+                        className="bg-teal-600 text-white px-4 py-2 rounded-md hover:bg-teal-700 font-semibold shadow-sm transition-colors disabled:opacity-50"
+                        title="Download file .rsc siap import ke MikroTik (/import file-name=...)"
+                    >
+                        {isExporting === 'rsc' ? 'Exporting...' : 'Export MikroTik (.rsc)'}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => handleExportUsers('csv')}
+                        disabled={!!isExporting}
+                        className="bg-slate-600 text-white px-3 py-2 rounded-md hover:bg-slate-700 font-semibold shadow-sm transition-colors disabled:opacity-50"
+                        title="Download backup daftar user dalam format CSV"
+                    >
+                        {isExporting === 'csv' ? '...' : 'Export CSV'}
+                    </button>
                     <button onClick={handleAddUser} disabled={!isRouterOnline} className="bg-green-600 text-white px-4 py-2 rounded-md hover:bg-green-700 font-semibold shadow-sm transition-colors disabled:bg-gray-400">Add User</button>
                     <button onClick={handleSync} disabled={isSyncing || isLoading || isSyncJobActive || !isRouterOnline} className="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700 font-semibold shadow-sm transition-colors disabled:bg-gray-400 flex items-center">
                         {isSyncing ? <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg> : <svg xmlns="http://www.w3.org/2000/svg" className="-ml-1 mr-2 h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M4 2a1 1 0 011 1v2.101a7.002 7.002 0 0111.601 2.566 1 1 0 11-1.885.666A5.002 5.002 0 005.999 7H9a1 1 0 110 2H4a1 1 0 01-1-1V3a1 1 0 011-1zm.008 9.057a1 1 0 011.885-.666A5.002 5.002 0 0014.001 13H11a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0v-2.101a7.002 7.002 0 01-11.601-2.566z" clipRule="evenodd" /></svg>}

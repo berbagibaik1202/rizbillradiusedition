@@ -486,7 +486,7 @@ export interface RadiusExternalDbSettings {
 }
 
 export interface RadiusSettingsConfig {
-  mode: 'mikrotik' | 'radius' | 'hybrid';
+  mode: 'radius';
   connectionType: 'local' | 'external';
   externalDb: RadiusExternalDbSettings;
   isolirGroupName: string;
@@ -499,17 +499,6 @@ export interface RadiusSettingsConfig {
 }
 
 export interface ApiSettings {
-  mikrotik: {
-    host: string;
-    user: string;
-    password?: string;
-    port: number;
-    remoteAccessUrl?: string;
-    enableDynamicNat?: boolean;
-    natInInterface?: string;
-    natPublicPort?: number;
-    natOntPort?: number;
-  };
   radius?: RadiusSettingsConfig;
   tripay: {
     apiKey: string;

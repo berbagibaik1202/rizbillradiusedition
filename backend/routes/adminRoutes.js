@@ -1,7 +1,7 @@
 import express from 'express';
 import pool from '../db.js';
 import { getSettings, formatRupiah, replacePlaceholders, dbDateToISO, toMySQLDatetime, randomDelay, dateToYMD, parseLocalDateString } from '../utils.js';
-import mikrotikApi from '../mikrotik-api.js';
+import radiusService from '../radiusService.js';
 import whatsappService from '../whatsappService.js';
 import { sendTestEmail } from '../emailService.js';
 import { getCashSummary } from '../cashMutationService.js';
@@ -614,19 +614,19 @@ router.get('/dashboard-summary', async (req, res) => {
                 LIMIT 15
             `),
             withDashboardTimeout(
-                mikrotikApi.testMikrotikConnection().then(() => true),
+                radiusService.testRadiusConnection().then((r) => Boolean(r?.success)),
                 false,
                 DASHBOARD_ROUTER_TIMEOUT_MS,
-                'router connectivity check'
+                'RADIUS connectivity check'
             ),
             withDashboardTimeout(
-                mikrotikApi.fetchActivePppoeConnections(),
+                radiusService.getActivePppoeSessions(),
                 [],
                 DASHBOARD_ROUTER_TIMEOUT_MS,
                 'active PPPoE fetch'
             ),
             withDashboardTimeout(
-                mikrotikApi.fetchActiveHotspotConnections(),
+                radiusService.getActiveHotspotSessions(),
                 [],
                 DASHBOARD_ROUTER_TIMEOUT_MS,
                 'active hotspot fetch'
@@ -842,9 +842,13 @@ router.get('/settings', async (req, res) => {
 
 router.put('/settings', async (req, res) => {
     try {
-        const newSettings = req.body;
+        const newSettings = {
+            ...(req.body || {}),
+            radius: radiusService.normalizeRadiusSettings(req.body?.radius),
+        };
+        delete newSettings.mikrotik;
         await pool.query(
-            'INSERT INTO settings (settings_key, settings_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE settings_value = ?', 
+            'INSERT INTO settings (settings_key, settings_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE settings_value = ?',
             ['main', JSON.stringify(newSettings), JSON.stringify(newSettings)]
         );
 
@@ -856,15 +860,6 @@ router.put('/settings', async (req, res) => {
             console.error("Failed to apply WhatsApp standby setting:", waError);
         }
 
-        // Setelah menyimpan, periksa dan perbarui aturan NAT
-        try {
-            await mikrotikApi.setupRemoteOntNatRule(newSettings.mikrotik);
-        } catch (natError) {
-            console.error("Failed to setup NAT rule after saving settings:", natError);
-            // Jangan gagalkan seluruh permintaan, cukup kirim peringatan
-            return res.json({ success: true, warning: `Settings saved, but failed to configure NAT rule: ${natError.message}` });
-        }
-        
         res.json({ success: true });
     } catch (e) {
         console.error("Save Settings Error:", e);
@@ -1121,11 +1116,11 @@ router.post('/digiflazz/ping', async (req, res) => {
 });
 
 
-// --- Mikrotik Test ---
-router.post('/mikrotik/test-connection', async (req, res) => {
+// --- RADIUS Connection Test (replaces legacy router test) ---
+router.post('/radius/quick-test', async (req, res) => {
     try {
-        await mikrotikApi.testMikrotikConnection();
-        res.json({ success: true, message: "Connection successful!" });
+        const result = await radiusService.testRadiusConnection();
+        res.json({ success: true, message: 'Koneksi RADIUS berhasil!', ...result });
     } catch (e) {
         res.status(500).json({ success: false, message: e.message });
     }

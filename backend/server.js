@@ -47,6 +47,7 @@ const loadProtectedRouteModules = (() => {
                 import('./routes/oltRoutes.js'),
                 import('./routes/notificationRoutes.js'),
                 import('./routes/radiusRoutes.js'),
+                import('./routes/vpnRoutes.js'),
             ]).then(([
                 adminModule,
                 billingModule,
@@ -62,6 +63,7 @@ const loadProtectedRouteModules = (() => {
                 oltModule,
                 notificationModule,
                 radiusModule,
+                vpnModule,
             ]) => ({
                 adminRoutes: adminModule.default,
                 billingRoutes: billingModule.default,
@@ -80,6 +82,7 @@ const loadProtectedRouteModules = (() => {
                 oltRoutes: oltModule.default,
                 notificationRoutes: notificationModule.default,
                 radiusRoutes: radiusModule.default,
+                vpnRoutes: vpnModule.default,
                 startPppoeSyncJobScheduler: pppoeModule.startPppoeSyncJobScheduler,
                 startDatabaseRestoreJobScheduler: adminModule.startDatabaseRestoreJobScheduler,
             }));
@@ -1021,6 +1024,7 @@ const startServer = async () => {
             protectedApiRouter.use('/olt', routeModules.oltRoutes);
             protectedApiRouter.use('/notifications', routeModules.notificationRoutes);
             protectedApiRouter.use('/radius', routeModules.radiusRoutes);
+            protectedApiRouter.use('/vpn', routeModules.vpnRoutes);
             protectedRoutesMounted = true;
             console.log('[Startup] Protected routes mounted.');
         }
