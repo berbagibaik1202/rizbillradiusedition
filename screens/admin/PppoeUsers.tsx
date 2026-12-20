@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Card from '../../components/common/Card';
 import DeleteConfirmationModal from '../../components/common/DeleteConfirmationModal';
 import PppoeImportRadiusModal from '../../components/admin/PppoeImportRadiusModal';
-import { PppoeUser, PppoeProfile, Customer, PppoeSyncJob } from '../../types';
+import { PppoeUser, PppoeProfile, Customer } from '../../types';
 import { fetchWithAuth } from '~/components/api';
 
 const API_URL = '/api';
@@ -124,7 +124,6 @@ const PppoeUsers: React.FC = () => {
     const [profiles, setProfiles] = useState<PppoeProfile[]>([]);
     const [customers, setCustomers] = useState<Customer[]>([]);
     const [isLoading, setIsLoading] = useState(true);
-    const [isSyncing, setIsSyncing] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
@@ -138,30 +137,10 @@ const PppoeUsers: React.FC = () => {
     const [isRouterOnline, setIsRouterOnline] = useState(true);
     const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'offline'>('all');
     const [enabledFilter, setEnabledFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
-    const [syncJob, setSyncJob] = useState<PppoeSyncJob | null>(null);
-    const [syncNotice, setSyncNotice] = useState<string | null>(null);
-    const hasReloadedAfterSyncRef = useRef(false);
 
     // Pagination state
     const [currentPage, setCurrentPage] = useState(1);
     const ITEMS_PER_PAGE = 20;
-    const isSyncJobActive = !!syncJob && syncJob.status !== 'completed' && syncJob.status !== 'failed';
-    const syncProgress = syncJob
-        ? syncJob.status === 'completed'
-            ? 100
-            : syncJob.status === 'failed'
-                ? Math.max(0, Math.min(100, syncJob.progress_percent || 0))
-                : Math.max(0, Math.min(99, syncJob.progress_percent || 0))
-        : 0;
-    const syncButtonLabel = isSyncing
-        ? 'Starting...'
-        : syncJob
-            ? syncJob.status === 'queued'
-                ? 'Sync Queued...'
-                : syncJob.status === 'running'
-                    ? 'Syncing...'
-                    : 'Sync with Router'
-            : 'Sync with Router';
 
 
     const fetchInitialData = useCallback(async () => {
@@ -219,121 +198,6 @@ const PppoeUsers: React.FC = () => {
         fetchInitialData();
     }, [fetchInitialData]);
 
-    const fetchSyncJobById = useCallback(async (jobId: string) => {
-        const res = await fetchWithAuth(`${API_URL}/pppoe/sync/jobs/${encodeURIComponent(jobId)}`);
-        if (!res.ok) {
-            const data = await res.json().catch(() => ({}));
-            throw new Error(data.message || 'Failed to fetch PPPoE sync job status.');
-        }
-
-        const data = await res.json();
-        return (data.job || null) as PppoeSyncJob | null;
-    }, []);
-
-    const refreshSyncJob = useCallback(async (jobId: string) => {
-        const job = await fetchSyncJobById(jobId);
-        if (!job) {
-            setSyncJob(null);
-            setSyncNotice(null);
-            setIsSyncing(false);
-            return null;
-        }
-
-        setSyncJob(job);
-        setSyncNotice(job.message || null);
-
-        if (job.status === 'completed') {
-            setIsSyncing(false);
-        } else if (job.status === 'failed') {
-            setIsSyncing(false);
-            setError(job.error_message || job.message || 'PPPoE sync job failed.');
-        }
-
-        return job;
-    }, [fetchSyncJobById]);
-
-    useEffect(() => {
-        let mounted = true;
-
-        const loadActiveSyncJob = async () => {
-            try {
-                const res = await fetchWithAuth(`${API_URL}/pppoe/sync/jobs/active`);
-                if (!res.ok) return;
-
-                const data = await res.json();
-                if (!mounted) return;
-
-                if (data?.job) {
-                    setSyncJob(data.job as PppoeSyncJob);
-                    setSyncNotice(data.job.message || null);
-                    if (data.job.status === 'completed' || data.job.status === 'failed') {
-                        setIsSyncing(false);
-                    }
-                }
-            } catch (err) {
-                console.warn('Failed to load active PPPoE sync job:', err);
-            }
-        };
-
-        loadActiveSyncJob();
-
-        return () => {
-            mounted = false;
-        };
-    }, []);
-
-    useEffect(() => {
-        if (!syncJob || syncJob.status === 'completed' || syncJob.status === 'failed') {
-            return;
-        }
-
-        const intervalId = window.setInterval(() => {
-            refreshSyncJob(syncJob.id).catch((err) => {
-                console.warn('Failed to refresh PPPoE sync job status:', err);
-            });
-        }, 5000);
-
-        return () => window.clearInterval(intervalId);
-    }, [refreshSyncJob, syncJob?.id, syncJob?.status]);
-
-    useEffect(() => {
-        const isCompleted = syncJob?.status === 'completed' && syncProgress >= 100;
-        if (!isCompleted || hasReloadedAfterSyncRef.current) {
-            return;
-        }
-
-        hasReloadedAfterSyncRef.current = true;
-        setSyncJob(null);
-        setSyncNotice(null);
-
-        const timeoutId = window.setTimeout(() => {
-            window.location.reload();
-        }, 1000);
-
-        return () => window.clearTimeout(timeoutId);
-    }, [syncJob?.status, syncProgress]);
-
-    const handleSync = async () => {
-        setIsSyncing(true);
-        setError(null);
-        setSyncNotice(null);
-        hasReloadedAfterSyncRef.current = false;
-        try {
-            const res = await fetchWithAuth(`${API_URL}/pppoe/sync`, { method: 'POST' });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.message || 'Failed to sync PPPoE data.');
-
-            const job = (data.job || null) as PppoeSyncJob | null;
-            setSyncNotice(data.message || job?.message || 'PPPoE sync job queued.');
-            setSyncJob(job);
-        } catch (err: any) {
-             console.error("Failed to sync PPPoE data:", err);
-             setError(err.message);
-        } finally {
-            setIsSyncing(false);
-        }
-    };
-    
     const handleAddUser = () => {
         setEditingUser(null);
         setIsModalOpen(true);
@@ -618,56 +482,12 @@ const PppoeUsers: React.FC = () => {
                         {isExporting === 'csv' ? '...' : 'Export CSV'}
                     </button>
                     <button onClick={handleAddUser} disabled={!isRouterOnline} className="bg-green-600 text-white px-4 py-2 rounded-md hover:bg-green-700 font-semibold shadow-sm transition-colors disabled:bg-gray-400">Add User</button>
-                    <button onClick={handleSync} disabled={isSyncing || isLoading || isSyncJobActive || !isRouterOnline} className="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700 font-semibold shadow-sm transition-colors disabled:bg-gray-400 flex items-center">
-                        {isSyncing ? <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg> : <svg xmlns="http://www.w3.org/2000/svg" className="-ml-1 mr-2 h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M4 2a1 1 0 011 1v2.101a7.002 7.002 0 0111.601 2.566 1 1 0 11-1.885.666A5.002 5.002 0 005.999 7H9a1 1 0 110 2H4a1 1 0 01-1-1V3a1 1 0 011-1zm.008 9.057a1 1 0 011.885-.666A5.002 5.002 0 0014.001 13H11a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0v-2.101a7.002 7.002 0 01-11.601-2.566z" clipRule="evenodd" /></svg>}
-                        {syncButtonLabel}
-                    </button>
                 </div>
             </div>
-            {(syncJob || syncNotice) && (
-                <div className={`p-4 rounded-md border ${syncJob?.status === 'failed'
-                    ? 'bg-red-50 dark:bg-red-900/30 border-red-500'
-                    : syncJob?.status === 'completed'
-                        ? 'bg-green-50 dark:bg-green-900/30 border-green-500'
-                        : 'bg-blue-50 dark:bg-blue-900/30 border-blue-500'
-                }`}>
-                    <div className="flex items-start justify-between gap-4">
-                        <div>
-                            <p className="font-bold text-gray-900 dark:text-gray-100">
-                                PPPoE Sync Job {syncJob ? `(${syncJob.status})` : ''}
-                            </p>
-                            <p className="text-sm text-gray-600 dark:text-gray-300 mt-1">
-                                {syncJob?.message || syncNotice || 'PPPoE sync job queued.'}
-                            </p>
-                        </div>
-                        <span className="text-sm font-semibold text-gray-700 dark:text-gray-200">{syncProgress}%</span>
-                    </div>
-                    <div className="mt-3 h-2 w-full rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden">
-                        <div
-                            className={`h-full rounded-full transition-all duration-500 ${syncJob?.status === 'failed'
-                                ? 'bg-red-500'
-                                : syncJob?.status === 'completed'
-                                    ? 'bg-green-500'
-                                    : 'bg-blue-500'
-                            }`}
-                            style={{ width: `${syncProgress}%` }}
-                        />
-                    </div>
-                    {syncJob?.error_message && (
-                        <p className="mt-3 text-sm text-red-700 dark:text-red-300">{syncJob.error_message}</p>
-                    )}
-                    {syncJob && (
-                        <div className="mt-3 text-xs text-gray-600 dark:text-gray-300 space-y-1">
-                            <p className="font-mono break-all">{syncJob.id}</p>
-                            <p>Processed: {syncJob.processed_count}</p>
-                        </div>
-                    )}
-                </div>
-            )}
              {!isRouterOnline && (
                 <div className="bg-yellow-100 dark:bg-yellow-800/30 border-l-4 border-yellow-500 text-yellow-700 dark:text-yellow-300 p-4 rounded-md" role="alert">
-                    <p className="font-bold">Router Offline</p>
-                    <p>Displaying cached data from the last sync. Live status is unavailable and actions are disabled.</p>
+                    <p className="font-bold">RADIUS Server Tidak Terjangkau</p>
+                    <p>Menampilkan data cache lokal. Status sesi aktif tidak tersedia sementara.</p>
                 </div>
             )}
              {error && <div className="bg-red-100 dark:bg-red-900/40 border-l-4 border-red-500 text-red-700 dark:text-red-300 p-4 rounded-md" role="alert"><p className="font-bold">Error</p><p>{error}</p></div>}

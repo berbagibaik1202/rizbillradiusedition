@@ -238,39 +238,95 @@ router.post('/active/:id/kick', async (req, res) => {
 
 // --- PPPoE Users (Cached in DB, provisioned in FreeRADIUS) ---
 
-// GET all users from the local database
+// GET all PPPoE users (automatically merged with live FreeRADIUS radcheck/radusergroup)
 router.get('/users', async (req, res) => {
     try {
         const includeActive = ['1', 'true', 'yes'].includes(String(req.query.includeActive || '').toLowerCase());
 
-        const [dbUsers] = await pool.query(
-            'SELECT id, name, password, service, profile, comment, disabled FROM pppoe_users ORDER BY name ASC'
-        );
+        const [[dbUsers], [hotspotVoucherRows], [hotspotUserRows]] = await Promise.all([
+            pool.query('SELECT id, name, password, service, profile, comment, disabled FROM pppoe_users ORDER BY name ASC'),
+            pool.query('SELECT username FROM hotspot_vouchers').catch(() => [[]]),
+            pool.query('SELECT name FROM hotspot_users').catch(() => [[]]),
+        ]);
 
-        if (!includeActive) {
-            res.setHeader('X-Router-Online', 'unknown');
-            return res.json(
-                dbUsers.map(user => ({
-                    ...user,
-                    disabled: user.disabled === 1,
-                }))
-            );
+        const hotspotSet = new Set([
+            ...(hotspotVoucherRows || []).map((r) => String(r?.username || '').trim().toLowerCase()),
+            ...(hotspotUserRows || []).map((r) => String(r?.name || '').trim().toLowerCase()),
+        ].filter(Boolean));
+
+        const mergedMap = new Map();
+        for (const u of dbUsers) {
+            const key = String(u.name || '').trim().toLowerCase();
+            if (!key) continue;
+            mergedMap.set(key, {
+                id: String(u.id || u.name),
+                name: String(u.name).trim(),
+                password: u.password || '',
+                service: u.service || 'pppoe',
+                profile: u.profile || '',
+                comment: u.comment || '',
+                disabled: u.disabled === 1 || u.disabled === true,
+            });
         }
 
-        const activeConnections = await radiusService.getActivePppoeSessions();
-        const activeUsernames = new Set(activeConnections.map(c => c.name));
+        // Auto-pull users from FreeRADIUS so manual "Sync with Router" is no longer needed
+        let radiusOnline = true;
+        try {
+            const radiusUsers = await radiusService.listRadiusUsers();
+            for (const ru of radiusUsers) {
+                const cleanName = String(ru.name || '').trim();
+                const key = cleanName.toLowerCase();
+                if (!key || hotspotSet.has(key)) continue;
 
-        res.setHeader('X-Router-Online', 'true');
+                const existing = mergedMap.get(key);
+                if (!existing) {
+                    mergedMap.set(key, {
+                        id: cleanName,
+                        name: cleanName,
+                        password: ru.password || '',
+                        service: 'pppoe',
+                        profile: ru.profile || '',
+                        comment: '',
+                        disabled: Boolean(ru.disabled),
+                        active: Boolean(ru.active),
+                    });
+                    // Persist newly discovered RADIUS user into local pppoe_users cache
+                    await pool.query(
+                        `INSERT IGNORE INTO pppoe_users (id, name, password, service, profile, comment, disabled)
+                         VALUES (?, ?, ?, 'pppoe', ?, '', ?)`,
+                        [cleanName, cleanName, ru.password || '', ru.profile || '', ru.disabled ? 1 : 0]
+                    ).catch(() => {});
+                } else {
+                    if (ru.profile && ru.profile !== 'default') existing.profile = ru.profile;
+                    existing.disabled = Boolean(ru.disabled);
+                    if (includeActive) existing.active = Boolean(ru.active);
+                }
+            }
+        } catch (radErr) {
+            radiusOnline = false;
+            console.warn('[PPPoE Users] Auto-fetch from RADIUS failed (serving local DB cache):', radErr.message);
+        }
+
+        const resultUsers = Array.from(mergedMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+
+        if (!includeActive) {
+            res.setHeader('X-Router-Online', radiusOnline ? 'true' : 'false');
+            return res.json(resultUsers);
+        }
+
+        const activeConnections = radiusOnline ? await radiusService.getActivePppoeSessions().catch(() => []) : [];
+        const activeUsernames = new Set(activeConnections.map((c) => c.name));
+
+        res.setHeader('X-Router-Online', radiusOnline ? 'true' : 'false');
         return res.json(
-            dbUsers.map(user => ({
+            resultUsers.map((user) => ({
                 ...user,
-                disabled: user.disabled === 1,
-                active: activeUsernames.has(user.name)
+                active: activeUsernames.has(user.name),
             }))
         );
     } catch (error) {
-        console.error("Get PPPoE Users from DB Error:", error);
-        res.status(500).json({ message: error.message || 'Failed to fetch PPPoE users from database.' });
+        console.error("Get PPPoE Users Error:", error);
+        res.status(500).json({ message: error.message || 'Failed to fetch PPPoE users.' });
     }
 });
 
