@@ -484,11 +484,23 @@ export const syncPppoeUserToRadius = async ({
     }
 
     if (groupname) {
+        const cleanGroup = String(groupname).trim();
         await rPool.query('DELETE FROM radusergroup WHERE username = ?', [cleanUser]);
         await rPool.query(
             'INSERT INTO radusergroup (username, groupname, priority) VALUES (?, ?, 1)',
-            [cleanUser, String(groupname).trim()]
+            [cleanUser, cleanGroup]
         );
+        // Ensure radgroupreply has Mikrotik-Group so MikroTik always maps this user to its matching /ppp profile
+        const [existingGroupAttr] = await rPool.query(
+            "SELECT id FROM radgroupreply WHERE groupname = ? AND attribute = 'Mikrotik-Group' LIMIT 1",
+            [cleanGroup]
+        );
+        if (existingGroupAttr.length === 0) {
+            await rPool.query(
+                "INSERT INTO radgroupreply (groupname, attribute, op, value) VALUES (?, 'Mikrotik-Group', ':=', ?)",
+                [cleanGroup, cleanGroup]
+            );
+        }
     }
 
     if (framedIp && /^\d+\.\d+\.\d+\.\d+$/.test(String(framedIp).trim())) {
@@ -540,11 +552,23 @@ export const syncHotspotVoucherToRadius = async ({
     }
 
     if (groupname) {
+        const cleanGroup = String(groupname).trim();
         await rPool.query('DELETE FROM radusergroup WHERE username = ?', [cleanUser]);
         await rPool.query(
             'INSERT INTO radusergroup (username, groupname, priority) VALUES (?, ?, 1)',
-            [cleanUser, String(groupname).trim()]
+            [cleanUser, cleanGroup]
         );
+        // Ensure radgroupreply has Mikrotik-Group so MikroTik always maps this user to its matching /ppp profile
+        const [existingGroupAttr] = await rPool.query(
+            "SELECT id FROM radgroupreply WHERE groupname = ? AND attribute = 'Mikrotik-Group' LIMIT 1",
+            [cleanGroup]
+        );
+        if (existingGroupAttr.length === 0) {
+            await rPool.query(
+                "INSERT INTO radgroupreply (groupname, attribute, op, value) VALUES (?, 'Mikrotik-Group', ':=', ?)",
+                [cleanGroup, cleanGroup]
+            );
+        }
     }
 
     return { username: cleanUser };
