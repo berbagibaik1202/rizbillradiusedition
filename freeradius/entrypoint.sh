@@ -177,14 +177,42 @@ CREATE TABLE IF NOT EXISTS nas (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 SQL
 
-# Resolve binary name across Alpine (radiusd) and Debian (freeradius)
+# Resolve binary across Alpine (/usr/sbin/radiusd, /opt/sbin/radiusd) and Debian (/usr/sbin/freeradius)
+export PATH="/usr/sbin:/sbin:/usr/local/sbin:/opt/sbin:${PATH}"
+
+find_radius_bin() {
+    for candidate in \
+        "$(command -v radiusd 2>/dev/null || true)" \
+        "$(command -v freeradius 2>/dev/null || true)" \
+        "/usr/sbin/radiusd" \
+        "/opt/sbin/radiusd" \
+        "/usr/local/sbin/radiusd" \
+        "/usr/sbin/freeradius" \
+        "/usr/local/sbin/freeradius"; do
+        if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done
+
+    local found
+    found="$(find /usr /opt /sbin -maxdepth 4 \( -name radiusd -o -name freeradius \) -type f 2>/dev/null | head -n 1 || true)"
+    if [ -n "$found" ] && [ -x "$found" ]; then
+        printf '%s' "$found"
+        return 0
+    fi
+    return 1
+}
+
 if [ "${1:-}" = "freeradius" ] || [ "${1:-}" = "radiusd" ]; then
     shift
-    if command -v radiusd >/dev/null 2>&1; then
-        exec radiusd "$@"
-    elif command -v freeradius >/dev/null 2>&1; then
-        exec freeradius "$@"
+    RADIUS_BIN="$(find_radius_bin || true)"
+    if [ -z "$RADIUS_BIN" ]; then
+        echo "[FreeRADIUS] ERROR: Could not locate radiusd or freeradius binary in container." >&2
+        exit 1
     fi
+    echo "[FreeRADIUS] Starting ${RADIUS_BIN} -f -l stdout ..."
+    exec "$RADIUS_BIN" -f -l stdout
 fi
 
 exec "$@"
