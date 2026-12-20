@@ -1,6 +1,7 @@
 
 import pool from './db.js';
 import mikrotikApi from './mikrotik-api.js';
+import radiusService from './radiusService.js';
 import { getSettings, replacePlaceholders, formatBillingPeriod, toMySQLDatetime, dateToYMD, parseLocalDateString } from './utils.js';
 import whatsappService from './whatsappService.js';
 import { parseDeviceDetails } from './parsers/acsdeviceparser.js';
@@ -217,12 +218,15 @@ export const suspendCustomer = async (customerId, invoice = null) => {
                 return;
             }
             
-            // 2. Change profile on router
-            await mikrotikApi.updatePppoeUser(pppoeUser.id, { profile: suspensionProfile });
+            // 2. Change profile on RADIUS and/or MikroTik router depending on configured mode
+            if (radiusService.isRadiusActive(settings)) {
+                await radiusService.isolateCustomerInRadius(linkedPppoeUsername, settings.radius);
+            }
+            if (radiusService.isMikrotikApiActive(settings)) {
+                await mikrotikApi.updatePppoeUser(pppoeUser.id, { profile: suspensionProfile });
+                await mikrotikApi.reconnectPppoeUser(linkedPppoeUsername);
+            }
             await syncPppoeCacheProfile(linkedPppoeUsername, suspensionProfile);
-            
-            // 3. Kick user to apply changes immediately
-            await mikrotikApi.reconnectPppoeUser(linkedPppoeUsername);
             
             // If all successful, commit transaction
             await connection.commit();
@@ -342,12 +346,15 @@ export const restoreCustomerProfile = async (customerId, invoice = null) => {
         // --- Lakukan pembaruan Router dan DB ---
         console.log(`[Service] Restoring customer ${customerId} (PPPoE: ${normalizedUsername}) to profile ${targetProfile}`);
         
-        // 1. Ubah profil di router TERLEBIH DAHULU. Jika ini gagal, kita tidak menyentuh DB.
-        await mikrotikApi.updatePppoeUser(pppoeUser.id, { profile: targetProfile });
+        // 1. Ubah profil di RADIUS dan/atau MikroTik TERLEBIH DAHULU. Jika ini gagal, kita tidak menyentuh DB.
+        if (radiusService.isRadiusActive(settings)) {
+            await radiusService.restoreCustomerInRadius(normalizedUsername, targetProfile, settings.radius);
+        }
+        if (radiusService.isMikrotikApiActive(settings)) {
+            await mikrotikApi.updatePppoeUser(pppoeUser.id, { profile: targetProfile });
+            await mikrotikApi.reconnectPppoeUser(normalizedUsername);
+        }
         await syncPppoeCacheProfile(normalizedUsername, targetProfile);
-        
-        // 2. Putuskan koneksi pengguna untuk menerapkan perubahan segera.
-        await mikrotikApi.reconnectPppoeUser(normalizedUsername);
 
         // 3. Perbarui DB: Atur status menjadi Aktif dan hapus profil sebelumnya yang tersimpan. Ini hanya berjalan jika pembaruan router berhasil.
         const [statusUpdate] = await pool.query("UPDATE customers SET status = ?, previousPppoeProfile = NULL WHERE id = ? AND LOWER(TRIM(status)) = 'suspended'", ['Active', customerId]);

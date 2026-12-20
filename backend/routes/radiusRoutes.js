@@ -1,0 +1,238 @@
+import express from 'express';
+import pool from '../db.js';
+import { getSettings } from '../utils.js';
+import radiusService from '../radiusService.js';
+
+const router = express.Router();
+
+const requireAdmin = (req, res, next) => {
+    if (req.user?.role !== 'admin') {
+        return res.status(403).json({ message: 'Forbidden: Admin access required.' });
+    }
+    next();
+};
+
+router.use(requireAdmin);
+
+// POST /api/radius/test-connection
+router.post('/test-connection', async (req, res) => {
+    try {
+        const overrideSettings = req.body?.radiusSettings || null;
+        const result = await radiusService.testRadiusConnection(overrideSettings);
+        res.json({
+            ...result,
+            message: result.schemaReady
+                ? `Koneksi RADIUS DB berhasil! (${result.nasCount} NAS, ${result.userCount} user, ${result.activeSessions} sesi aktif)`
+                : 'Koneksi RADIUS DB berhasil, tetapi tabel FreeRADIUS belum lengkap. Klik "Inisialisasi Skema RADIUS".',
+        });
+    } catch (error) {
+        console.error('[RADIUS API] Test connection failed:', error);
+        res.status(500).json({ success: false, message: error.message || 'Gagal terhubung ke RADIUS DB.' });
+    }
+});
+
+// POST /api/radius/init-schema
+router.post('/init-schema', async (req, res) => {
+    try {
+        const overrideSettings = req.body?.radiusSettings || null;
+        const result = await radiusService.ensureRadiusSchema(overrideSettings);
+        await radiusService.ensureIsolirGroup(overrideSettings);
+        res.json({
+            success: true,
+            ...result,
+            message: 'Skema database FreeRADIUS & grup ISOLIR berhasil diinisialisasi.',
+        });
+    } catch (error) {
+        console.error('[RADIUS API] Init schema failed:', error);
+        res.status(500).json({ success: false, message: error.message || 'Gagal membuat skema RADIUS.' });
+    }
+});
+
+// GET /api/radius/nas - List all NAS routers
+router.get('/nas', async (req, res) => {
+    try {
+        const nasList = await radiusService.listNas();
+        res.json({ success: true, nas: nasList });
+    } catch (error) {
+        console.error('[RADIUS API] Failed listing NAS:', error);
+        res.status(500).json({ success: false, message: error.message || 'Gagal memuat daftar NAS.' });
+    }
+});
+
+// POST /api/radius/nas - Create or update NAS router
+router.post('/nas', async (req, res) => {
+    try {
+        const nas = await radiusService.upsertNas(req.body || {});
+        res.status(201).json({ success: true, nas, message: `NAS ${nas.nasname} berhasil disimpan.` });
+    } catch (error) {
+        console.error('[RADIUS API] Failed saving NAS:', error);
+        res.status(400).json({ success: false, message: error.message || 'Gagal menyimpan NAS.' });
+    }
+});
+
+// PUT /api/radius/nas/:id - Update NAS router
+router.put('/nas/:id', async (req, res) => {
+    try {
+        const nas = await radiusService.upsertNas({ ...(req.body || {}), id: Number(req.params.id) });
+        res.json({ success: true, nas, message: `NAS ${nas.nasname} berhasil diperbarui.` });
+    } catch (error) {
+        console.error('[RADIUS API] Failed updating NAS:', error);
+        res.status(400).json({ success: false, message: error.message || 'Gagal memperbarui NAS.' });
+    }
+});
+
+// DELETE /api/radius/nas/:id - Delete NAS router
+router.delete('/nas/:id', async (req, res) => {
+    try {
+        await radiusService.deleteNas(Number(req.params.id));
+        res.json({ success: true, message: 'NAS berhasil dihapus.' });
+    } catch (error) {
+        console.error('[RADIUS API] Failed deleting NAS:', error);
+        res.status(500).json({ success: false, message: error.message || 'Gagal menghapus NAS.' });
+    }
+});
+
+// POST /api/radius/sync-all - Sync isolir group, packages, and PPPoE customers to RADIUS
+router.post('/sync-all', async (req, res) => {
+    try {
+        const settings = await getSettings();
+        const cfg = radiusService.normalizeRadiusSettings(settings?.radius);
+        await radiusService.ensureRadiusSchema(cfg);
+        await radiusService.ensureIsolirGroup(cfg);
+
+        const [packages] = await pool.query('SELECT id, name, speed, pppoeProfile FROM packages');
+        let syncedPackages = 0;
+        for (const pkg of packages) {
+            await radiusService.syncPackageToRadius(pkg, cfg);
+            syncedPackages += 1;
+        }
+
+        const [customers] = await pool.query(`
+            SELECT c.id, c.status, c.pppoeUsername, p.name AS packageName, p.pppoeProfile,
+                   pu.password AS pppoePassword, pu.remoteAddress AS framedIp
+            FROM customers c
+            LEFT JOIN packages p ON c.packageId = p.id
+            LEFT JOIN pppoe_users pu ON pu.name = c.pppoeUsername
+            WHERE c.pppoeUsername IS NOT NULL AND TRIM(c.pppoeUsername) <> ''
+        `);
+
+        let syncedCustomers = 0;
+        for (const cust of customers) {
+            const isSuspended = String(cust.status || '').trim().toLowerCase() === 'suspended';
+            const groupname = isSuspended
+                ? cfg.isolirGroupName
+                : String(cust.pppoeProfile || cust.packageName || '').trim();
+
+            await radiusService.syncPppoeUserToRadius({
+                username: cust.pppoeUsername,
+                password: cust.pppoePassword || null,
+                groupname: groupname || null,
+                framedIp: cust.framedIp || null,
+            }, cfg);
+            syncedCustomers += 1;
+        }
+
+        res.json({
+            success: true,
+            syncedPackages,
+            syncedCustomers,
+            message: `Sinkronisasi RADIUS selesai: ${syncedPackages} paket & ${syncedCustomers} pelanggan PPPoE berhasil disinkronkan.`,
+        });
+    } catch (error) {
+        console.error('[RADIUS API] Sync-all failed:', error);
+        res.status(500).json({ success: false, message: error.message || 'Gagal sinkronisasi ke RADIUS.' });
+    }
+});
+
+// GET /api/radius/sessions - Active online sessions from radacct
+router.get('/sessions', async (req, res) => {
+    try {
+        const nasIp = typeof req.query.nasIp === 'string' && req.query.nasIp.trim() ? req.query.nasIp.trim() : null;
+        const sessions = await radiusService.getActiveRadiusSessions({ nasIp });
+        res.json({ success: true, sessions });
+    } catch (error) {
+        console.error('[RADIUS API] Failed loading sessions:', error);
+        res.status(500).json({ success: false, message: error.message || 'Gagal memuat sesi aktif RADIUS.' });
+    }
+});
+
+// POST /api/radius/sessions/disconnect - CoA Disconnect user
+router.post('/sessions/disconnect', async (req, res) => {
+    try {
+        const username = String(req.body?.username || '').trim();
+        if (!username) {
+            return res.status(400).json({ success: false, message: 'Username wajib diisi.' });
+        }
+        const results = await radiusService.disconnectRadiusUser(username);
+        const anySuccess = results.some((r) => r.success);
+        res.json({
+            success: anySuccess,
+            results,
+            message: anySuccess
+                ? `CoA Disconnect berhasil dikirim untuk ${username}.`
+                : `CoA Disconnect dikirim ke ${results.length} NAS, namun belum menerima ACK (cek port 3799 & secret NAS).`,
+        });
+    } catch (error) {
+        console.error('[RADIUS API] CoA Disconnect failed:', error);
+        res.status(500).json({ success: false, message: error.message || 'Gagal mengirim CoA Disconnect.' });
+    }
+});
+
+// POST /api/radius/vouchers/generate - Create Hotspot vouchers directly in RADIUS
+router.post('/vouchers/generate', async (req, res) => {
+    try {
+        const {
+            count = 1,
+            prefix = 'VC',
+            rateLimit = '',
+            sessionTimeoutSec = 3600,
+            groupname = '',
+        } = req.body || {};
+
+        const qty = Math.max(1, Math.min(100, Number(count) || 1));
+        const created = [];
+        for (let i = 0; i < qty; i += 1) {
+            const rand = Math.random().toString(36).substring(2, 8).toUpperCase();
+            const code = `${String(prefix || 'VC').trim()}${rand}`;
+            await radiusService.syncHotspotVoucherToRadius({
+                username: code,
+                password: code,
+                rateLimit: rateLimit || null,
+                sessionTimeoutSec: Number(sessionTimeoutSec) || null,
+                groupname: groupname || null,
+            });
+            created.push({ username: code, password: code });
+        }
+
+        res.status(201).json({
+            success: true,
+            vouchers: created,
+            message: `${created.length} voucher Hotspot berhasil dibuat di RADIUS.`,
+        });
+    } catch (error) {
+        console.error('[RADIUS API] Generate hotspot vouchers failed:', error);
+        res.status(500).json({ success: false, message: error.message || 'Gagal membuat voucher Hotspot di RADIUS.' });
+    }
+});
+
+// GET /api/radius/mikrotik-script - Generate copy-paste RouterOS RADIUS setup script
+router.get('/mikrotik-script', async (req, res) => {
+    try {
+        const settings = await getSettings();
+        const cfg = radiusService.normalizeRadiusSettings(settings?.radius);
+        const script = radiusService.generateMikrotikRadiusScript({
+            radiusServerIp: String(req.query.radiusServerIp || '<IP-SERVER-RADIUS>').trim(),
+            radiusSecret: String(req.query.radiusSecret || '<SECRET-NAS>').trim(),
+            coaPort: cfg.defaultCoaPort,
+            isolirProfileName: cfg.isolirProfileName,
+            isolirPoolName: cfg.isolirPoolName,
+            isolirAddressList: cfg.isolirAddressList,
+            isolirRedirectHost: cfg.isolirRedirectUrl || settings?.app?.baseUrl?.replace(/^https?:\/\//, '').replace(/\/.*$/, '') || '<IP-BILLING>',
+        });
+        res.json({ success: true, script });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message || 'Gagal membuat script MikroTik.' });
+    }
+});
+
+export default router;

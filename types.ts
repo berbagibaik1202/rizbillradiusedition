@@ -477,6 +477,27 @@ export interface HotspotActiveUser {
 }
 
 // Settings
+export interface RadiusExternalDbSettings {
+  host: string;
+  port: number;
+  user: string;
+  password: string;
+  database: string;
+}
+
+export interface RadiusSettingsConfig {
+  mode: 'mikrotik' | 'radius' | 'hybrid';
+  connectionType: 'local' | 'external';
+  externalDb: RadiusExternalDbSettings;
+  isolirGroupName: string;
+  isolirProfileName: string;
+  isolirPoolName: string;
+  isolirAddressList: string;
+  isolirRateLimit: string;
+  isolirRedirectUrl: string;
+  defaultCoaPort: number;
+}
+
 export interface ApiSettings {
   mikrotik: {
     host: string;
@@ -489,6 +510,7 @@ export interface ApiSettings {
     natPublicPort?: number;
     natOntPort?: number;
   };
+  radius?: RadiusSettingsConfig;
   tripay: {
     apiKey: string;
     privateKey: string;

@@ -1,7 +1,8 @@
-﻿import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { ApiSettings, PppoeProfile, HotspotProfile } from '../../types';
 import GeneralSettings from '../../components/admin/settings/GeneralSettings';
 import MikrotikSettings from '../../components/admin/settings/MikrotikSettings';
+import RadiusSettings from '../../components/admin/settings/RadiusSettings';
 import BillingPaymentsSettings from '../../components/admin/settings/BillingPaymentsSettings';
 import WhatsAppSettings from '../../components/admin/settings/WhatsAppSettings';
 import AcsSettings from '../../components/admin/settings/AcsSettings';
@@ -19,6 +20,18 @@ const API_URL = '/api';
 
 const defaultSettings: ApiSettings = {
     mikrotik: { host: '', user: '', password: '', port: 8728 },
+    radius: {
+        mode: 'mikrotik',
+        connectionType: 'local',
+        externalDb: { host: '', port: 3306, user: '', password: '', database: 'radius' },
+        isolirGroupName: 'ISOLIR',
+        isolirProfileName: 'ISOLIR',
+        isolirPoolName: 'pool-isolir',
+        isolirAddressList: 'ISOLIR',
+        isolirRateLimit: '128k/128k',
+        isolirRedirectUrl: '',
+        defaultCoaPort: 3799,
+    },
     tripay: { apiKey: '', privateKey: '', merchantCode: '', sandboxMode: true, enabledMethods: [] },
     digiflazz: { username: '', apiKey: '', sandboxMode: false },
     gemini: { apiKey: '', enabled: false },
@@ -96,7 +109,7 @@ const normalizeWhatsappDeliveryMode = (value: unknown): ApiSettings['whatsapp'][
     return 'baileys';
 };
 
-type SettingsTab = 'general' | 'mikrotik' | 'billing' | 'digiflazz' | 'whatsapp' | 'email' | 'acs' | 'olt' | 'gemini' | 'video' | 'database' | 'update' | 'apiKey';
+type SettingsTab = 'general' | 'mikrotik' | 'radius' | 'billing' | 'digiflazz' | 'whatsapp' | 'email' | 'acs' | 'olt' | 'gemini' | 'video' | 'database' | 'update' | 'apiKey';
 type TestStatus = 'idle' | 'testing' | 'success' | 'error';
 type WhatsAppStatus = { status: 'disconnected' | 'connecting' | 'connected' | 'qr' | 'error' | 'standby', user?: { id: string, name: string } };
 type TestMessageStatus = 'idle' | 'sending' | 'success' | 'error';
@@ -151,6 +164,14 @@ const Settings: React.FC = () => {
             const data = await settingsRes.json();
             const mergedSettings: ApiSettings = {
                 mikrotik: { ...defaultSettings.mikrotik, ...(data.mikrotik || {}) },
+                radius: {
+                    ...defaultSettings.radius!,
+                    ...(data.radius || {}),
+                    externalDb: {
+                        ...defaultSettings.radius!.externalDb,
+                        ...(data.radius?.externalDb || {}),
+                    },
+                },
                 tripay: { ...defaultSettings.tripay, ...(data.tripay || {}) },
                 billing: { ...defaultSettings.billing, ...(data.billing || {}) },
                 app: { ...defaultSettings.app, ...(data.app || {}) },
@@ -551,6 +572,7 @@ const Settings: React.FC = () => {
             <div className="sticky top-0 z-10 -mt-2 md:-mt-6 lg:-mt-2 -mx-2 md:-mx-6 lg:-mx-0 px-4 md:px-2 lg:px-4 pt-4 md:pt-6 lg:pt-4 pb-2 flex flex-wrap gap-2 bg-white dark:bg-gray-800 border-b dark:border-gray-700">
                 <TabButton tab="general" label="General" />
                 <TabButton tab="mikrotik" label="MikroTik" />
+                <TabButton tab="radius" label="RADIUS & Multi-NAS" />
                 <TabButton tab="billing" label="Billing & Payments" />
                 <TabButton tab="digiflazz" label="Digiflazz" />
                 <TabButton tab="whatsapp" label="WhatsApp" />
@@ -571,6 +593,12 @@ const Settings: React.FC = () => {
                     <>
                         {activeTab === 'general' && <GeneralSettings settings={settings.app} otpSettings={settings.otp} handleInputChange={handleInputChange} handleLogoUpload={handleLogoUpload} handleClearLogo={handleClearLogo} />}
                         {activeTab === 'mikrotik' && <MikrotikSettings settings={settings.mikrotik} appSettings={settings.app} handleInputChange={handleInputChange} handleTestConnection={handleTestConnection} testStatus={testStatus} testMessage={testMessage} />}
+                        {activeTab === 'radius' && (
+                            <RadiusSettings
+                                settings={settings.radius || defaultSettings.radius!}
+                                onChange={(nextRadius) => setSettings((prev) => ({ ...prev, radius: nextRadius }))}
+                            />
+                        )}
                         {activeTab === 'billing' && <BillingPaymentsSettings billingSettings={settings.billing} tripaySettings={settings.tripay} pppoeProfiles={pppoeProfiles} hotspotProfiles={hotspotProfiles} handleInputChange={handleInputChange} handlePaymentMethodChange={handlePaymentMethodChange} />}
                         {activeTab === 'digiflazz' && <DigiflazzSettings settings={settings.digiflazz || defaultSettings.digiflazz!} baseUrl={settings.app.baseUrl} handleInputChange={handleInputChange} />}
                         {activeTab === 'whatsapp' && <WhatsAppSettings whatsappSettings={settings.whatsapp} otpSettings={settings.otp} waStatus={waStatus} waQr={waQr} handleInputChange={handleInputChange} handleWaLogout={handleWaLogout} handleWaConnect={handleWaConnect} testPhone={testPhone} setTestPhone={setTestPhone} handleSendTestMessage={handleSendTestMessage} testMsgStatus={testMsgStatus} testMsgResponse={testMsgResponse} isChatbotConfigured={isChatbotConfigured} />}

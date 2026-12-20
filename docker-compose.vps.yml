@@ -17,6 +17,28 @@ services:
     networks:
       - app-net
 
+  freeradius:
+    build:
+      context: ./freeradius
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ./docker.env
+    environment:
+      RADIUS_DB_HOST: ${RADIUS_DB_HOST:-mariadb}
+      RADIUS_DB_PORT: ${RADIUS_DB_PORT:-3306}
+      RADIUS_DB_USER: ${RADIUS_DB_USER:-root}
+      RADIUS_DB_PASSWORD: ${RADIUS_DB_PASSWORD:-${MARIADB_ROOT_PASSWORD:-}}
+      RADIUS_DB_NAME: ${RADIUS_DB_NAME:-${DB_NAME:-isp_billing}}
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    ports:
+      - "${RADIUS_AUTH_PORT:-1812}:1812/udp"
+      - "${RADIUS_ACCT_PORT:-1813}:1813/udp"
+    networks:
+      - app-net
+
   app:
     build:
       context: .

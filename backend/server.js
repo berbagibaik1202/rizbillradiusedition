@@ -46,6 +46,7 @@ const loadProtectedRouteModules = (() => {
                 import('./routes/ppobRoutes.js'),
                 import('./routes/oltRoutes.js'),
                 import('./routes/notificationRoutes.js'),
+                import('./routes/radiusRoutes.js'),
             ]).then(([
                 adminModule,
                 billingModule,
@@ -60,6 +61,7 @@ const loadProtectedRouteModules = (() => {
                 ppobModule,
                 oltModule,
                 notificationModule,
+                radiusModule,
             ]) => ({
                 adminRoutes: adminModule.default,
                 billingRoutes: billingModule.default,
@@ -77,6 +79,7 @@ const loadProtectedRouteModules = (() => {
                 handleDigiflazzStatusUpdate: ppobModule.handleDigiflazzStatusUpdate,
                 oltRoutes: oltModule.default,
                 notificationRoutes: notificationModule.default,
+                radiusRoutes: radiusModule.default,
                 startPppoeSyncJobScheduler: pppoeModule.startPppoeSyncJobScheduler,
                 startDatabaseRestoreJobScheduler: adminModule.startDatabaseRestoreJobScheduler,
             }));
@@ -1017,6 +1020,7 @@ const startServer = async () => {
             protectedApiRouter.use('/ppob', routeModules.ppobRoutes);
             protectedApiRouter.use('/olt', routeModules.oltRoutes);
             protectedApiRouter.use('/notifications', routeModules.notificationRoutes);
+            protectedApiRouter.use('/radius', routeModules.radiusRoutes);
             protectedRoutesMounted = true;
             console.log('[Startup] Protected routes mounted.');
         }

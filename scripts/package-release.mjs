@@ -235,6 +235,7 @@ async function main() {
 
     await copyDirectory(distDir, releaseDir);
     await copyDirectory(path.join(rootDir, 'updater'), path.join(releaseDir, 'updater'));
+    await copyDirectory(path.join(rootDir, 'freeradius'), path.join(releaseDir, 'freeradius'));
 
     for (const relativePath of rootFilesToCopy) {
         const sourcePath = path.join(rootDir, relativePath);
