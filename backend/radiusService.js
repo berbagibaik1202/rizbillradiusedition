@@ -197,6 +197,21 @@ const RADIUS_SCHEMA_STATEMENTS = [
         PRIMARY KEY (id),
         UNIQUE KEY uq_nas_nasname (nasname)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+    `CREATE TABLE IF NOT EXISTS radippool (
+        id INT(11) UNSIGNED NOT NULL AUTO_INCREMENT,
+        pool_name VARCHAR(30) NOT NULL,
+        framedipaddress VARCHAR(15) NOT NULL DEFAULT '',
+        nasipaddress VARCHAR(15) NOT NULL DEFAULT '',
+        calledstationid VARCHAR(30) NOT NULL DEFAULT '',
+        callingstationid VARCHAR(30) NOT NULL DEFAULT '',
+        expiry_time DATETIME NULL DEFAULT NULL,
+        username VARCHAR(64) NOT NULL DEFAULT '',
+        pool_key VARCHAR(30) NOT NULL DEFAULT '',
+        PRIMARY KEY (id),
+        KEY radippool_poolname_expire (pool_name, expiry_time),
+        KEY framedipaddress (framedipaddress),
+        KEY radippool_nasip_poolkey_ipaddress (nasipaddress, pool_key, framedipaddress)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 ];
 
 export const ensureRadiusSchema = async (radiusSettingsOverride = null) => {
@@ -853,15 +868,156 @@ export const getRadiusUserTraffic = async (username, radiusSettingsOverride = nu
     }
 };
 
+export const ipv4ToInt = (ip) => {
+    const clean = String(ip || '').trim();
+    const parts = clean.split('.');
+    if (parts.length !== 4) return null;
+    let acc = 0;
+    for (const part of parts) {
+        if (!/^\d+$/.test(part)) return null;
+        const num = Number(part);
+        if (num < 0 || num > 255) return null;
+        acc = (acc * 256) + num;
+    }
+    return acc;
+};
+
+export const intToIpv4 = (num) => {
+    const n = Number(num);
+    if (!Number.isFinite(n) || n < 0 || n > 0xFFFFFFFF) return '';
+    return [
+        (n >>> 24) & 255,
+        (n >>> 16) & 255,
+        (n >>> 8) & 255,
+        n & 255,
+    ].join('.');
+};
+
+export const expandIpv4Range = (startIp, endIp, maxIps = 4096) => {
+    const startInt = ipv4ToInt(startIp);
+    const endInt = ipv4ToInt(endIp);
+    if (startInt === null) throw new Error('Start IP tidak valid (gunakan format IPv4, contoh: 10.50.0.2).');
+    if (endInt === null) throw new Error('End IP tidak valid (gunakan format IPv4, contoh: 10.50.0.254).');
+    if (startInt > endInt) throw new Error('Start IP tidak boleh lebih besar dari End IP.');
+    const count = (endInt - startInt) + 1;
+    if (count > maxIps) {
+        throw new Error(`Jumlah IP dalam 1 pool maksimal ${maxIps} IP (range Anda berisi ${count} IP).`);
+    }
+    const ips = [];
+    for (let cur = startInt; cur <= endInt; cur += 1) {
+        ips.push(intToIpv4(cur));
+    }
+    return ips;
+};
+
+const ensureRadippoolTable = async (rPool) => {
+    await rPool.query(RADIUS_SCHEMA_STATEMENTS[RADIUS_SCHEMA_STATEMENTS.length - 1]);
+};
+
+export const listRadiusIpPools = async (radiusSettingsOverride = null) => {
+    const rPool = await getRadiusPool(radiusSettingsOverride);
+    await ensureRadippoolTable(rPool);
+    const [rows] = await rPool.query(
+        `SELECT
+            pool_name AS poolName,
+            COUNT(*) AS totalIps,
+            SUM(CASE WHEN expiry_time IS NOT NULL AND expiry_time > NOW() THEN 1 ELSE 0 END) AS usedIps,
+            MIN(INET_ATON(framedipaddress)) AS minIpNum,
+            MAX(INET_ATON(framedipaddress)) AS maxIpNum
+         FROM radippool
+         GROUP BY pool_name
+         ORDER BY pool_name ASC`
+    );
+    return rows.map((row) => {
+        const totalIps = Number(row.totalIps || 0);
+        const usedIps = Number(row.usedIps || 0);
+        return {
+            poolName: String(row.poolName || ''),
+            startIp: row.minIpNum != null ? intToIpv4(Number(row.minIpNum)) : '',
+            endIp: row.maxIpNum != null ? intToIpv4(Number(row.maxIpNum)) : '',
+            totalIps,
+            usedIps,
+            availableIps: Math.max(0, totalIps - usedIps),
+        };
+    });
+};
+
+export const createRadiusIpPool = async ({ poolName, startIp, endIp, replace = false }, radiusSettingsOverride = null) => {
+    const cleanName = String(poolName || '').trim();
+    if (!cleanName || cleanName.length > 30 || !/^[a-zA-Z0-9._-]+$/.test(cleanName)) {
+        throw new Error('Nama IP Pool wajib diisi (maks 30 karakter, hanya huruf, angka, titik, strip, underscore).');
+    }
+    const ips = expandIpv4Range(startIp, endIp, 4096);
+    const rPool = await getRadiusPool(radiusSettingsOverride);
+    await ensureRadippoolTable(rPool);
+
+    const [[existing]] = await rPool.query(
+        'SELECT COUNT(*) AS cnt FROM radippool WHERE pool_name = ?',
+        [cleanName]
+    );
+    if (Number(existing?.cnt || 0) > 0) {
+        if (!replace) {
+            throw new Error(`IP Pool "${cleanName}" sudah ada. Hapus dulu atau gunakan nama lain.`);
+        }
+        await rPool.query('DELETE FROM radippool WHERE pool_name = ?', [cleanName]);
+    }
+
+    const CHUNK_SIZE = 500;
+    for (let i = 0; i < ips.length; i += CHUNK_SIZE) {
+        const chunk = ips.slice(i, i + CHUNK_SIZE);
+        const placeholders = chunk.map(() => '(?, ?, "", "", "", NULL, "", "")').join(', ');
+        const params = [];
+        for (const ip of chunk) {
+            params.push(cleanName, ip);
+        }
+        await rPool.query(
+            `INSERT INTO radippool (pool_name, framedipaddress, nasipaddress, calledstationid, callingstationid, expiry_time, username, pool_key)
+             VALUES ${placeholders}`,
+            params
+        );
+    }
+
+    return {
+        poolName: cleanName,
+        startIp: ips[0],
+        endIp: ips[ips.length - 1],
+        totalIps: ips.length,
+        usedIps: 0,
+        availableIps: ips.length,
+    };
+};
+
+export const deleteRadiusIpPool = async (poolName, radiusSettingsOverride = null) => {
+    const cleanName = String(poolName || '').trim();
+    if (!cleanName) return;
+    const rPool = await getRadiusPool(radiusSettingsOverride);
+    await ensureRadippoolTable(rPool);
+    await rPool.query('DELETE FROM radippool WHERE pool_name = ?', [cleanName]);
+    await rPool.query("DELETE FROM radgroupcheck WHERE attribute = 'Pool-Name' AND value = ?", [cleanName]);
+};
+
+export const releaseRadiusIpPoolLeases = async (poolName, radiusSettingsOverride = null) => {
+    const cleanName = String(poolName || '').trim();
+    if (!cleanName) throw new Error('Nama IP Pool wajib diisi.');
+    const rPool = await getRadiusPool(radiusSettingsOverride);
+    await ensureRadippoolTable(rPool);
+    const [res] = await rPool.query(
+        `UPDATE radippool
+         SET expiry_time = NULL, username = '', nasipaddress = '', calledstationid = '', callingstationid = '', pool_key = ''
+         WHERE pool_name = ?`,
+        [cleanName]
+    );
+    return { poolName: cleanName, releasedCount: Number(res.affectedRows || 0) };
+};
+
 export const listRadiusProfiles = async (radiusSettingsOverride = null) => {
     const rPool = await getRadiusPool(radiusSettingsOverride);
-    const [rows] = await rPool.query(
-        'SELECT groupname, attribute, value FROM radgroupreply ORDER BY groupname ASC, id ASC'
-    );
+    const [[replyRows], [checkRows]] = await Promise.all([
+        rPool.query('SELECT groupname, attribute, value FROM radgroupreply ORDER BY groupname ASC, id ASC'),
+        rPool.query("SELECT groupname, attribute, value FROM radgroupcheck WHERE attribute = 'Pool-Name' ORDER BY groupname ASC, id ASC"),
+    ]);
     const map = new Map();
-    for (const row of rows) {
-        const groupname = String(row.groupname || '').trim();
-        if (!groupname) continue;
+    const ensureEntry = (groupname) => {
         if (!map.has(groupname)) {
             map.set(groupname, {
                 id: groupname,
@@ -870,11 +1026,18 @@ export const listRadiusProfiles = async (radiusSettingsOverride = null) => {
                 localAddress: '',
                 remoteAddress: '',
                 remoteAddressPool: '',
+                radiusIpPool: '',
                 addressList: '',
                 mikrotikGroup: '',
             });
         }
-        const profile = map.get(groupname);
+        return map.get(groupname);
+    };
+
+    for (const row of replyRows) {
+        const groupname = String(row.groupname || '').trim();
+        if (!groupname) continue;
+        const profile = ensureEntry(groupname);
         if (row.attribute === 'Mikrotik-Rate-Limit') profile.rateLimit = row.value || '';
         else if (row.attribute === 'Framed-Pool') {
             profile.remoteAddress = row.value || '';
@@ -883,7 +1046,15 @@ export const listRadiusProfiles = async (radiusSettingsOverride = null) => {
         else if (row.attribute === 'Framed-IP-Address') profile.localAddress = row.value || '';
         else if (row.attribute === 'Mikrotik-Group') profile.mikrotikGroup = row.value || '';
     }
-    return Array.from(map.values());
+
+    for (const row of checkRows) {
+        const groupname = String(row.groupname || '').trim();
+        if (!groupname) continue;
+        const profile = ensureEntry(groupname);
+        if (row.attribute === 'Pool-Name') profile.radiusIpPool = row.value || '';
+    }
+
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
 };
 
 export const upsertRadiusProfile = async ({
@@ -892,6 +1063,7 @@ export const upsertRadiusProfile = async ({
     localAddress = '',
     remoteAddress = '',
     remoteAddressPool = '',
+    radiusIpPool = '',
     addressList = '',
     mikrotikGroup = '',
 }, radiusSettingsOverride = null) => {
@@ -899,12 +1071,14 @@ export const upsertRadiusProfile = async ({
     if (!groupname) throw new Error('Nama profile RADIUS wajib diisi.');
 
     const resolvedPool = String(remoteAddressPool || remoteAddress || '').trim();
+    const resolvedRadiusIpPool = String(radiusIpPool || '').trim();
     const resolvedGroup = String(mikrotikGroup || '').trim();
     const resolvedRateLimit = String(rateLimit || '').trim();
     const resolvedAddressList = String(addressList || '').trim();
 
     const rPool = await getRadiusPool(radiusSettingsOverride);
     await rPool.query('DELETE FROM radgroupreply WHERE groupname = ?', [groupname]);
+    await rPool.query("DELETE FROM radgroupcheck WHERE groupname = ? AND attribute = 'Pool-Name'", [groupname]);
 
     const attrs = [];
     if (resolvedGroup) {
@@ -919,8 +1093,8 @@ export const upsertRadiusProfile = async ({
     if (resolvedAddressList) {
         attrs.push({ attribute: 'Mikrotik-Address-List', op: ':=', value: resolvedAddressList });
     }
-    // Ensure at least one attribute exists in radgroupreply so the profile remains visible
-    if (attrs.length === 0) {
+    // Ensure at least one attribute exists so the profile remains visible
+    if (attrs.length === 0 && !resolvedRadiusIpPool) {
         attrs.push({ attribute: 'Mikrotik-Group', op: ':=', value: groupname });
     }
     // Note: Do NOT write Framed-IP-Address into radgroupreply (it assigns a single static client IP to all users in the group,
@@ -933,6 +1107,13 @@ export const upsertRadiusProfile = async ({
         );
     }
 
+    if (resolvedRadiusIpPool) {
+        await rPool.query(
+            "INSERT INTO radgroupcheck (groupname, attribute, op, value) VALUES (?, 'Pool-Name', ':=', ?)",
+            [groupname, resolvedRadiusIpPool]
+        );
+    }
+
     return {
         id: groupname,
         name: groupname,
@@ -940,6 +1121,7 @@ export const upsertRadiusProfile = async ({
         localAddress: String(localAddress || '').trim(),
         remoteAddress: resolvedPool,
         remoteAddressPool: resolvedPool,
+        radiusIpPool: resolvedRadiusIpPool,
         addressList: resolvedAddressList,
         mikrotikGroup: resolvedGroup || (attrs.length === 1 && attrs[0].attribute === 'Mikrotik-Group' ? groupname : ''),
     };
@@ -1450,6 +1632,13 @@ export default {
     listRadiusProfiles,
     upsertRadiusProfile,
     deleteRadiusProfile,
+    ipv4ToInt,
+    intToIpv4,
+    expandIpv4Range,
+    listRadiusIpPools,
+    createRadiusIpPool,
+    deleteRadiusIpPool,
+    releaseRadiusIpPoolLeases,
     listRadiusUsers,
     getLocalRadiusPorts,
     generateMikrotikRadiusScript,

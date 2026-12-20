@@ -395,10 +395,20 @@ export interface PppoeUser {
     active: boolean;
 }
 
+export interface RadiusIpPool {
+    poolName: string;
+    startIp: string;
+    endIp: string;
+    totalIps: number;
+    usedIps: number;
+    availableIps: number;
+}
+
 export interface PppoeProfile {
     id: string;
     name: string;
     mikrotikGroup?: string;
+    radiusIpPool?: string;
     localAddress: string;
     remoteAddressPool: string;
     rateLimit: string;

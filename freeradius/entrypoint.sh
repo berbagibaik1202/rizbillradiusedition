@@ -55,10 +55,36 @@ EOF
 
 ln -sf "${RADDB}/mods-available/sql" "${RADDB}/mods-enabled/sql"
 
-# Enable SQL in default and inner-tunnel virtual servers
+# Configure and enable sqlippool for dynamic RADIUS IP Pool allocation (radippool)
+cat > "${RADDB}/mods-available/sqlippool" <<EOF
+sqlippool {
+    sql_module_instance = "sql"
+    dialect = "mysql"
+    ippool_table = "radippool"
+    lease_duration = 3600
+    attribute_name = Framed-IP-Address
+    pool_name = Pool-Name
+    pool_key = "%{%{Calling-Station-Id}:-%{User-Name}}"
+
+    messages {
+        exists = "Existing IP: %{reply:\${..attribute_name}} (did %{Called-Station-Id} cli %{Calling-Station-Id} user %{User-Name})"
+        success = "Allocated IP: %{reply:\${..attribute_name}} from %{control:\${..pool_name}} (did %{Called-Station-Id} cli %{Calling-Station-Id} user %{User-Name})"
+        clear = "Released IP %{Framed-IP-Address} (did %{Called-Station-Id} cli %{Calling-Station-Id} user %{User-Name})"
+        failed = "IP Allocation FAILED from %{control:\${..pool_name}} (did %{Called-Station-Id} cli %{Calling-Station-Id} user %{User-Name})"
+        nopool = "No \${..pool_name} defined (did %{Called-Station-Id} cli %{Calling-Station-Id} user %{User-Name})"
+    }
+
+    \$INCLUDE \${modconfdir}/sql/ippool/\${dialect}/queries.conf
+}
+EOF
+
+ln -sf "${RADDB}/mods-available/sqlippool" "${RADDB}/mods-enabled/sqlippool"
+
+# Enable SQL and sqlippool in default and inner-tunnel virtual servers
 for site in "${RADDB}/sites-available/default" "${RADDB}/sites-available/inner-tunnel"; do
     if [ -f "$site" ]; then
         sed -i 's/^\s*-sql$/\tsql/g' "$site"
+        sed -i 's/^\s*#\s*sqlippool\s*$/\tsqlippool/g' "$site"
     fi
 done
 
@@ -176,6 +202,21 @@ CREATE TABLE IF NOT EXISTS nas (
     description VARCHAR(200) DEFAULT 'RADIUS Client',
     PRIMARY KEY (id),
     UNIQUE KEY uq_nas_nasname (nasname)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS radippool (
+    id INT(11) UNSIGNED NOT NULL AUTO_INCREMENT,
+    pool_name VARCHAR(30) NOT NULL,
+    framedipaddress VARCHAR(15) NOT NULL DEFAULT '',
+    nasipaddress VARCHAR(15) NOT NULL DEFAULT '',
+    calledstationid VARCHAR(30) NOT NULL DEFAULT '',
+    callingstationid VARCHAR(30) NOT NULL DEFAULT '',
+    expiry_time DATETIME NULL DEFAULT NULL,
+    username VARCHAR(64) NOT NULL DEFAULT '',
+    pool_key VARCHAR(30) NOT NULL DEFAULT '',
+    PRIMARY KEY (id),
+    KEY radippool_poolname_expire (pool_name, expiry_time),
+    KEY framedipaddress (framedipaddress),
+    KEY radippool_nasip_poolkey_ipaddress (nasipaddress, pool_key, framedipaddress)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 SQL
 

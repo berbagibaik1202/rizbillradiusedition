@@ -858,5 +858,46 @@ router.delete('/profiles/:id', async (req, res) => {
     }
 });
 
+// --- Dynamic RADIUS IP Pools (FreeRADIUS sqlippool / radippool) ---
+router.get('/ip-pools', async (req, res) => {
+    try {
+        const pools = await radiusService.listRadiusIpPools();
+        res.json(pools);
+    } catch (error) {
+        res.status(500).json({ message: error.message || 'Gagal memuat RADIUS IP Pool.' });
+    }
+});
+
+router.post('/ip-pools', async (req, res) => {
+    try {
+        const { poolName, startIp, endIp, replace } = req.body || {};
+        await radiusService.createRadiusIpPool({ poolName, startIp, endIp, replace: Boolean(replace) });
+        res.status(201).json(await radiusService.listRadiusIpPools());
+    } catch (error) {
+        res.status(400).json({ message: error.message || 'Gagal membuat RADIUS IP Pool.' });
+    }
+});
+
+router.post('/ip-pools/:poolName/release', async (req, res) => {
+    try {
+        const poolName = decodeURIComponent(req.params.poolName || '').trim();
+        const result = await radiusService.releaseRadiusIpPoolLeases(poolName);
+        const pools = await radiusService.listRadiusIpPools();
+        res.json({ success: true, ...result, pools });
+    } catch (error) {
+        res.status(400).json({ message: error.message || 'Gagal melepaskan lease IP Pool.' });
+    }
+});
+
+router.delete('/ip-pools/:poolName', async (req, res) => {
+    try {
+        const poolName = decodeURIComponent(req.params.poolName || '').trim();
+        await radiusService.deleteRadiusIpPool(poolName);
+        res.json(await radiusService.listRadiusIpPools());
+    } catch (error) {
+        res.status(500).json({ message: error.message || 'Gagal menghapus RADIUS IP Pool.' });
+    }
+});
+
 
 export default router;

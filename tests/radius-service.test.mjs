@@ -184,3 +184,12 @@ test('exportPppoeUsersToMikrotikRsc and exportPppoeUsersToCsv round-trip cleanly
     assert.equal(csvRoundTrip[1].name, 'ani@isp');
     assert.equal(csvRoundTrip[1].disabled, true);
 });
+
+test('expandIpv4Range generates valid IPv4 ranges and rejects invalid or oversized inputs', () => {
+    const ips = radiusService.expandIpv4Range('10.50.0.2', '10.50.0.5');
+    assert.deepEqual(ips, ['10.50.0.2', '10.50.0.3', '10.50.0.4', '10.50.0.5']);
+
+    assert.throws(() => radiusService.expandIpv4Range('10.50.0.10', '10.50.0.2'));
+    assert.throws(() => radiusService.expandIpv4Range('999.1.1.1', '10.50.0.2'));
+    assert.throws(() => radiusService.expandIpv4Range('10.0.0.1', '10.0.20.254', 100));
+});
