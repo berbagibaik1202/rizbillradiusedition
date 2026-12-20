@@ -8,4 +8,4 @@ RUN chmod +x /usr/local/bin/freeradius-entrypoint.sh
 EXPOSE 1812/udp 1813/udp
 
 ENTRYPOINT ["/usr/local/bin/freeradius-entrypoint.sh"]
-CMD ["freeradius", "-f"]
+CMD ["radiusd", "-f"]
