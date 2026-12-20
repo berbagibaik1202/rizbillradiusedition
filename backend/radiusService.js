@@ -893,9 +893,8 @@ export const upsertRadiusProfile = async ({
     if (String(addressList || '').trim()) {
         attrs.push({ attribute: 'Mikrotik-Address-List', op: ':=', value: String(addressList).trim() });
     }
-    if (String(localAddress || '').trim()) {
-        attrs.push({ attribute: 'Framed-IP-Address', op: ':=', value: String(localAddress).trim() });
-    }
+    // Note: Do NOT write Framed-IP-Address into radgroupreply (it assigns a single static client IP to all users in the group,
+    // overriding Framed-Pool and causing immediate PPP disconnects). Local Address is configured on MikroTik's /ppp profile.
 
     for (const attr of attrs) {
         await rPool.query(
