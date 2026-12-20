@@ -290,7 +290,7 @@ const VpnManagement: React.FC = () => {
     };
 
     return (
-        <div className="space-y-6">
+        <div className="space-y-6 pb-8">
             <div>
                 <h2 className="text-2xl font-bold text-gray-800 dark:text-gray-100">VPN Management</h2>
                 <p className="text-sm text-gray-500 dark:text-gray-400">
@@ -505,7 +505,7 @@ const VpnManagement: React.FC = () => {
                                         </button>
                                     </div>
                                 </div>
-                                <pre className="p-3.5 rounded-lg bg-gray-900 text-green-300 text-xs overflow-x-auto font-mono whitespace-pre-wrap">
+                                <pre className="p-3.5 rounded-lg bg-gray-900 text-green-300 text-xs max-h-96 overflow-auto font-mono whitespace-pre-wrap">
                                     {scriptVersion === 'ros6' ? scriptModal.ros6 : scriptModal.ros7}
                                 </pre>
                             </div>
@@ -740,7 +740,7 @@ const VpnManagement: React.FC = () => {
                                         {copied ? 'Tersalin!' : 'Copy wg0.conf'}
                                     </button>
                                 </div>
-                                <pre className="p-3.5 rounded-lg bg-gray-900 text-green-300 text-xs overflow-x-auto font-mono whitespace-pre-wrap">
+                                <pre className="p-3.5 rounded-lg bg-gray-900 text-green-300 text-xs max-h-96 overflow-auto font-mono whitespace-pre-wrap">
                                     {wgServerConfig}
                                 </pre>
                             </div>

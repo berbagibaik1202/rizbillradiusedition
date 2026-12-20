@@ -227,7 +227,7 @@ const AdminDashboard: React.FC<{ user: AdminUser }> = ({ user }) => {
     };
 
     return (
-        <div className="flex h-screen w-full bg-[#F8FAFC] dark:bg-[#0B0F19]">
+        <div className="flex h-full min-h-0 w-full bg-[#F8FAFC] dark:bg-[#0B0F19]">
             {isMobileSidebarOpen && (
                 <div 
                     className="fixed inset-0 bg-black/50 z-30 md:hidden"
@@ -256,9 +256,9 @@ const AdminDashboard: React.FC<{ user: AdminUser }> = ({ user }) => {
                     onCloseMobile={() => setIsMobileSidebarOpen(false)}
                 />
             </div>
-            <div className="flex-1 flex flex-col h-screen overflow-hidden">
+            <div className="flex-1 flex flex-col h-full min-h-0 min-w-0 overflow-hidden">
                 <main 
-                    className="flex-1 p-4 md:p-6 lg:p-8 overflow-y-auto"
+                    className="flex-1 min-h-0 p-4 md:p-6 lg:p-8 pb-12 overflow-y-auto"
                     onClick={() => {
                         if (isMobileSidebarOpen) setIsMobileSidebarOpen(false);
                         if (window.innerWidth >= 768 && !isSidebarCollapsed) {
