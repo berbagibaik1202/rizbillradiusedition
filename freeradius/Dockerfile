@@ -1,6 +1,6 @@
 FROM freeradius/freeradius-server:latest-alpine
 
-RUN apk add --no-cache mariadb-client bash
+RUN apk add --no-cache mariadb-client mariadb-connector-c bash
 
 COPY entrypoint.sh /usr/local/bin/freeradius-entrypoint.sh
 RUN chmod +x /usr/local/bin/freeradius-entrypoint.sh
