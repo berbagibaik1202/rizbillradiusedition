@@ -221,7 +221,7 @@ const Customers: React.FC<CustomersProps> = ({ userRole = 'admin', customersApiB
             const char = text[i];
             const nextChar = text[i + 1];
 
-            if (char === '"' && nextChar === '"') {
+            if (inQuotes && char === '"' && nextChar === '"') {
                 currentValue += '"';
                 i++;
                 continue;
