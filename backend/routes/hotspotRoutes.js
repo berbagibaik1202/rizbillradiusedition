@@ -380,7 +380,8 @@ router.post('/vouchers/generate', async (req, res) => {
     try {
         const settings = await getSettings();
         const timezone = settings.app.timezone;
-        const [[profileData]] = await pool.query('SELECT rateLimit FROM hotspot_profiles WHERE name = ? LIMIT 1', [profile]);
+        const [[profileData]] = await pool.query('SELECT rateLimit, duration_minutes FROM hotspot_profiles WHERE name = ? LIMIT 1', [profile]);
+        const resolvedDurationMinutes = Number(profileData?.duration_minutes || durationMinutes || 0) || null;
 
         const generatedVouchers = [];
         for (let i = 0; i < count; i++) {
@@ -395,17 +396,17 @@ router.post('/vouchers/generate', async (req, res) => {
                 username,
                 password,
                 rateLimit: profileData?.rateLimit || null,
-                sessionTimeoutSec: Number(durationMinutes) > 0 ? Number(durationMinutes) * 60 : null,
+                sessionTimeoutSec: resolvedDurationMinutes ? resolvedDurationMinutes * 60 : null,
                 groupname: profile || null,
             });
 
             const [dbResult] = await pool.query(
                 'INSERT INTO hotspot_vouchers (username, password, profile, duration_minutes, status, created_at, mikrotik_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                [username, password, profile, durationMinutes, 'new', createdAtStr, username]
+                [username, password, profile, resolvedDurationMinutes, 'new', createdAtStr, username]
             );
 
             generatedVouchers.push({
-                id: dbResult.insertId, username, password, profile, duration_minutes: durationMinutes,
+                id: dbResult.insertId, username, password, profile, duration_minutes: resolvedDurationMinutes,
                 status: 'new', created_at: createdAt.toISOString(), mikrotik_id: username,
                 first_used_at: null, expires_at: null, active: false
             });
@@ -512,16 +513,17 @@ router.post('/vouchers/bulk-reseller', async (req, res) => {
 
 router.post('/vouchers/manual', async (req, res) => {
     const { username, password, profile, durationMinutes } = req.body;
-    if (!username || !password || !profile || !durationMinutes) {
-        return res.status(400).json({ message: 'Username, password, profile, and duration are required.' });
+    if (!username || !password || !profile) {
+        return res.status(400).json({ message: 'Username, password, and profile are required.' });
     }
 
     try {
         const settings = await getSettings();
         const timezone = settings.app.timezone;
 
-        const [[profileData]] = await pool.query('SELECT sellingPrice, rateLimit FROM hotspot_profiles WHERE name = ?', [profile]);
+        const [[profileData]] = await pool.query('SELECT sellingPrice, rateLimit, duration_minutes FROM hotspot_profiles WHERE name = ?', [profile]);
         const sellingPrice = profileData ? profileData.sellingPrice : 0;
+        const resolvedDurationMinutes = Number(profileData?.duration_minutes || durationMinutes || 0) || null;
 
         const [[existingDbVoucher]] = await pool.query('SELECT id FROM hotspot_vouchers WHERE username = ?', [username]);
         if (existingDbVoucher) {
@@ -535,12 +537,12 @@ router.post('/vouchers/manual', async (req, res) => {
             username,
             password,
             rateLimit: profileData?.rateLimit || null,
-            sessionTimeoutSec: Number(durationMinutes) > 0 ? Number(durationMinutes) * 60 : null,
+            sessionTimeoutSec: resolvedDurationMinutes ? resolvedDurationMinutes * 60 : null,
             groupname: profile,
         });
 
         const newVoucherData = {
-            username, password, profile, duration_minutes: durationMinutes,
+            username, password, profile, duration_minutes: resolvedDurationMinutes,
             status: 'new', created_at: createdAtStr, mikrotik_id: username
         };
 

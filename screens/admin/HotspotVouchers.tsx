@@ -48,26 +48,24 @@ const GenerateVouchersModal: React.FC<GenerateVouchersModalProps> = ({ isOpen, o
         manualPassword: '',
         // Common fields
         profile: profiles[0]?.name || '',
-        durationValue: 1,
-        durationUnit: 'hours',
     });
     const [saveAsDefault, setSaveAsDefault] = useState(false);
+
+    const selectedProfile = useMemo(
+        () => profiles.find((p) => p.name === formData.profile) || null,
+        [profiles, formData.profile]
+    );
     
     useEffect(() => {
         if (isOpen) {
             let initialProfile = profiles[0]?.name || '';
-            let initialDurationValue = 1;
-            let initialDurationUnit = 'hours';
 
             try {
                 const savedDefaultsRaw = localStorage.getItem('hotspotVoucherDefaults');
                 if (savedDefaultsRaw) {
                     const savedDefaults = JSON.parse(savedDefaultsRaw);
-                    // Check if the saved profile still exists
                     if (profiles.some(p => p.name === savedDefaults.profile)) {
                         initialProfile = savedDefaults.profile;
-                        initialDurationValue = savedDefaults.durationValue;
-                        initialDurationUnit = savedDefaults.durationUnit;
                     }
                 }
             } catch (e) {
@@ -78,8 +76,6 @@ const GenerateVouchersModal: React.FC<GenerateVouchersModalProps> = ({ isOpen, o
                 count: 10, usernameLength: 6, prefix: '',
                 manualUsername: '', manualPassword: '',
                 profile: initialProfile,
-                durationValue: initialDurationValue, 
-                durationUnit: initialDurationUnit,
             });
             setCreationMode('bulk');
             setSaveAsDefault(false);
@@ -96,8 +92,6 @@ const GenerateVouchersModal: React.FC<GenerateVouchersModalProps> = ({ isOpen, o
             try {
                 const defaultsToSave = {
                     profile: formData.profile,
-                    durationValue: formData.durationValue,
-                    durationUnit: formData.durationUnit,
                 };
                 localStorage.setItem('hotspotVoucherDefaults', JSON.stringify(defaultsToSave));
             } catch (err) {
@@ -105,30 +99,23 @@ const GenerateVouchersModal: React.FC<GenerateVouchersModalProps> = ({ isOpen, o
             }
         }
 
-        const { durationValue, durationUnit, ...rest } = formData;
-        let totalDurationInMinutes = parseInt(String(durationValue), 10);
-        switch (durationUnit) {
-            case 'hours': totalDurationInMinutes *= 60; break;
-            case 'days': totalDurationInMinutes *= 60 * 24; break;
-            case 'weeks': totalDurationInMinutes *= 60 * 24 * 7; break;
-            case 'months': totalDurationInMinutes *= 60 * 24 * 30; break;
-        }
+        const profileDurationMinutes = Number(selectedProfile?.duration_minutes || 0) || null;
 
         let dataToSend;
         if (creationMode === 'bulk') {
             dataToSend = {
-                count: rest.count,
-                profile: rest.profile,
-                usernameLength: rest.usernameLength,
-                prefix: rest.prefix,
-                durationMinutes: totalDurationInMinutes,
+                count: formData.count,
+                profile: formData.profile,
+                usernameLength: formData.usernameLength,
+                prefix: formData.prefix,
+                durationMinutes: profileDurationMinutes,
             };
         } else { // manual
             dataToSend = {
-                username: rest.manualUsername,
-                password: rest.manualPassword,
-                profile: rest.profile,
-                durationMinutes: totalDurationInMinutes,
+                username: formData.manualUsername,
+                password: formData.manualPassword,
+                profile: formData.profile,
+                durationMinutes: profileDurationMinutes,
             };
         }
         
@@ -186,26 +173,32 @@ const GenerateVouchersModal: React.FC<GenerateVouchersModalProps> = ({ isOpen, o
                             </>
                         )}
                         
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t dark:border-gray-600">
-                             <div>
-                                <label htmlFor="profile" className="block text-sm font-medium text-gray-700 dark:text-gray-300">Profile</label>
+                        <div className="pt-2 border-t dark:border-gray-600 space-y-2">
+                            <div>
+                                <label htmlFor="profile" className="block text-sm font-medium text-gray-700 dark:text-gray-300">Hotspot Profile</label>
                                 <select name="profile" id="profile" value={formData.profile} onChange={handleInputChange} className={`mt-1 ${inputClasses}`} required>
-                                    {profiles.map(p => <option key={p.id} value={p.name}>{p.name}</option>)}
+                                    {profiles.map(p => (
+                                        <option key={p.id} value={p.name}>
+                                            {p.name}{p.duration_minutes ? ` — ${formatDuration(p.duration_minutes)}` : ''}{p.rateLimit ? ` (${p.rateLimit})` : ''}
+                                        </option>
+                                    ))}
                                 </select>
                             </div>
-                             <div>
-                                <label htmlFor="durationValue" className="block text-sm font-medium text-gray-700 dark:text-gray-300">Duration</label>
-                                <div className="mt-1 flex">
-                                    <input type="number" name="durationValue" id="durationValue" value={formData.durationValue} onChange={handleInputChange} className={`rounded-l-md flex-grow ${inputClasses}`} min="1" required />
-                                    <select name="durationUnit" id="durationUnit" value={formData.durationUnit} onChange={handleInputChange} className={`rounded-l-none ${inputClasses}`}>
-                                        <option value="minutes">Minutes</option>
-                                        <option value="hours">Hours</option>
-                                        <option value="days">Days</option>
-                                        <option value="weeks">Weeks</option>
-                                        <option value="months">Months</option>
-                                    </select>
+                            {selectedProfile && (
+                                <div className="text-xs px-3 py-2 rounded-md bg-slate-50 dark:bg-slate-700/50 border border-slate-200 dark:border-slate-600 text-slate-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                                    <span>
+                                        Durasi otomatis dari profile:{' '}
+                                        <strong className="text-slate-900 dark:text-white">
+                                            {selectedProfile.duration_minutes ? formatDuration(selectedProfile.duration_minutes) : 'Unlimited (belum diset di profile)'}
+                                        </strong>
+                                    </span>
+                                    {selectedProfile.rateLimit && (
+                                        <span className="font-mono text-indigo-600 dark:text-indigo-400">
+                                            {selectedProfile.rateLimit}
+                                        </span>
+                                    )}
                                 </div>
-                            </div>
+                            )}
                         </div>
 
                         {error && <p className="text-sm text-red-600 dark:text-red-400 bg-red-100 dark:bg-red-900/40 p-3 rounded-md">{error}</p>}
