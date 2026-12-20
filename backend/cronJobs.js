@@ -638,13 +638,60 @@ async function reconcileTripayPayments(tz, businessNow) {
 ========================================================== */
 
 export const runHotspotMaintenance = async () => {
-    // ... (Hotspot logic remains same as before)
-    // Copied from previous file for completeness
     try {
         const settings = await getSettings();
         const tz = settings.app.timezone || 'Asia/Jakarta';
         const currentDbTime = toMySQLDatetime(new Date(), tz);
 
+        // 1. Auto-activate 'new' vouchers that have already logged in via FreeRADIUS (radacct)
+        try {
+            const [newVouchers] = await pool.query(`
+                SELECT id, username, duration_minutes
+                FROM hotspot_vouchers
+                WHERE status = 'new' AND first_used_at IS NULL
+                LIMIT 500
+            `);
+
+            if (newVouchers.length > 0) {
+                const usernames = newVouchers.map((v) => String(v.username || '').trim()).filter(Boolean);
+                if (usernames.length > 0) {
+                    const rPool = await radiusService.getRadiusPool(settings.radius);
+                    const [acctRows] = await rPool.query(
+                        `SELECT username, MIN(acctstarttime) AS firstLogin
+                         FROM radacct
+                         WHERE username IN (?) AND acctstarttime IS NOT NULL
+                         GROUP BY username`,
+                        [usernames]
+                    );
+                    const firstLoginMap = new Map(
+                        (acctRows || []).map((r) => [String(r.username || '').trim(), r.firstLogin])
+                    );
+
+                    for (const v of newVouchers) {
+                        const firstLogin = firstLoginMap.get(String(v.username || '').trim());
+                        if (!firstLogin) continue;
+                        const startDate = new Date(firstLogin);
+                        if (Number.isNaN(startDate.getTime())) continue;
+                        const durationMinutes = Number(v.duration_minutes || 0);
+                        const firstUsedStr = toMySQLDatetime(startDate, tz);
+                        const expiresStr = durationMinutes > 0
+                            ? toMySQLDatetime(new Date(startDate.getTime() + durationMinutes * 60000), tz)
+                            : null;
+
+                        await pool.query(
+                            `UPDATE hotspot_vouchers
+                             SET status = 'active', first_used_at = ?, expires_at = ?
+                             WHERE id = ? AND status = 'new'`,
+                            [firstUsedStr, expiresStr, v.id]
+                        );
+                    }
+                }
+            }
+        } catch (activateErr) {
+            console.warn('[Hotspot Cron] Failed syncing first-login voucher activation from radacct:', activateErr.message);
+        }
+
+        // 2. Disable & mark expired all active vouchers past their expires_at
         const [expiredVouchers] = await pool.query(`
             SELECT * FROM hotspot_vouchers 
             WHERE status='active' AND expires_at IS NOT NULL

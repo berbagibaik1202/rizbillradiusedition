@@ -505,17 +505,6 @@ export const syncPppoeUserToRadius = async ({
             'INSERT INTO radusergroup (username, groupname, priority) VALUES (?, ?, 1)',
             [cleanUser, cleanGroup]
         );
-        // Ensure radgroupreply has Mikrotik-Group so MikroTik always maps this user to its matching /ppp profile
-        const [existingGroupAttr] = await rPool.query(
-            "SELECT id FROM radgroupreply WHERE groupname = ? AND attribute = 'Mikrotik-Group' LIMIT 1",
-            [cleanGroup]
-        );
-        if (existingGroupAttr.length === 0) {
-            await rPool.query(
-                "INSERT INTO radgroupreply (groupname, attribute, op, value) VALUES (?, 'Mikrotik-Group', ':=', ?)",
-                [cleanGroup, cleanGroup]
-            );
-        }
     }
 
     if (framedIp && /^\d+\.\d+\.\d+\.\d+$/.test(String(framedIp).trim())) {
@@ -573,17 +562,6 @@ export const syncHotspotVoucherToRadius = async ({
             'INSERT INTO radusergroup (username, groupname, priority) VALUES (?, ?, 1)',
             [cleanUser, cleanGroup]
         );
-        // Ensure radgroupreply has Mikrotik-Group so MikroTik always maps this user to its matching /ppp profile
-        const [existingGroupAttr] = await rPool.query(
-            "SELECT id FROM radgroupreply WHERE groupname = ? AND attribute = 'Mikrotik-Group' LIMIT 1",
-            [cleanGroup]
-        );
-        if (existingGroupAttr.length === 0) {
-            await rPool.query(
-                "INSERT INTO radgroupreply (groupname, attribute, op, value) VALUES (?, 'Mikrotik-Group', ':=', ?)",
-                [cleanGroup, cleanGroup]
-            );
-        }
     }
 
     return { username: cleanUser };
@@ -1311,8 +1289,8 @@ ${proxyRedirectRule}
 # 3. Aktifkan RADIUS pada PPPoE Server (interim-update 1m agar traffic cepat update)
 /ppp aaa set use-radius=yes accounting=yes interim-update=1m
 
-# 4. Aktifkan RADIUS pada Hotspot Server Profile (sesuaikan nama profile jika bukan default)
-/ip hotspot profile set [find default=yes] use-radius=yes
+# 4. Aktifkan RADIUS & Accounting pada semua Hotspot Server Profile
+/ip hotspot profile set [find] use-radius=yes radius-accounting=yes radius-interim-update=1m
 
 # 5. Pool & Profile Isolir
 /ip pool add name=${isolirPoolName} ranges=10.250.0.2-10.250.0.254
@@ -1336,8 +1314,8 @@ ${buildIsolirFirewallBlock('RouterOS v6')}
 # 3. Aktifkan RADIUS pada PPPoE Server (interim-update 1m agar traffic cepat update)
 /ppp aaa set use-radius=yes accounting=yes interim-update=1m
 
-# 4. Aktifkan RADIUS pada Hotspot Server Profile (sesuaikan nama profile jika bukan default)
-/ip hotspot profile set [find default=yes] use-radius=yes
+# 4. Aktifkan RADIUS & Accounting pada semua Hotspot Server Profile
+/ip hotspot profile set [find] use-radius=yes radius-accounting=yes radius-interim-update=1m
 
 # 5. Pool & Profile Isolir
 /ip pool add name=${isolirPoolName} ranges=10.250.0.2-10.250.0.254
