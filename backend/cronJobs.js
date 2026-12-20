@@ -718,6 +718,87 @@ export const runHotspotMaintenance = async () => {
 
 
 /* ==========================================================
+   SOFT REMINDER (UNPAID PRE-DUE) SYNC JOB
+========================================================== */
+
+export const runSoftReminderSync = async () => {
+    try {
+        const settings = await getSettings();
+        const cfg = radiusService.normalizeRadiusSettings(settings?.radius);
+        const tz = settings?.app?.timezone || 'Asia/Jakarta';
+        const todayYmd = dateToYMD(new Date(), tz);
+
+        const currentlyTagged = await radiusService.listSoftReminderActiveUsernames(cfg).catch(() => []);
+        const currentlyTaggedSet = new Set(currentlyTagged.map((u) => u.toLowerCase()));
+
+        // If disabled, clear all currently tagged users cleanly
+        if (!cfg.softReminderEnabled) {
+            let clearedCount = 0;
+            for (const username of currentlyTagged) {
+                const res = await radiusService.clearSoftReminderInRadius(username, cfg).catch(() => ({ changed: false }));
+                if (res?.changed) clearedCount += 1;
+            }
+            return { enabled: false, eligibleCount: 0, taggedCount: 0, clearedCount, activeCount: 0 };
+        }
+
+        const horizonDate = new Date();
+        horizonDate.setDate(horizonDate.getDate() + cfg.softReminderDaysBeforeDue);
+        const horizonYmd = dateToYMD(horizonDate, tz);
+
+        // Eligible: Active customers with Unpaid/Overdue invoice whose dueDate <= today + N days
+        const [eligibleRows] = await pool.query(
+            `SELECT DISTINCT c.pppoeUsername
+             FROM customers c
+             INNER JOIN invoices i ON i.customerId = c.id
+             WHERE LOWER(TRIM(c.status)) = 'active'
+               AND c.pppoeUsername IS NOT NULL
+               AND TRIM(c.pppoeUsername) <> ''
+               AND i.status IN ('Unpaid', 'Overdue')
+               AND i.dueDate IS NOT NULL
+               AND DATE(i.dueDate) <= ?`,
+            [horizonYmd]
+        );
+
+        const eligibleUsernames = (eligibleRows || [])
+            .map((r) => String(r.pppoeUsername || '').trim())
+            .filter(Boolean);
+        const eligibleSet = new Set(eligibleUsernames.map((u) => u.toLowerCase()));
+
+        let taggedCount = 0;
+        for (const username of eligibleUsernames) {
+            const res = await radiusService.enableSoftReminderInRadius(username, cfg).catch(() => ({ changed: false }));
+            if (res?.changed) taggedCount += 1;
+        }
+
+        let clearedCount = 0;
+        for (const username of currentlyTagged) {
+            if (!eligibleSet.has(username.toLowerCase())) {
+                const res = await radiusService.clearSoftReminderInRadius(username, cfg).catch(() => ({ changed: false }));
+                if (res?.changed) clearedCount += 1;
+            }
+        }
+
+        const finalActive = await radiusService.listSoftReminderActiveUsernames(cfg).catch(() => []);
+        if (taggedCount > 0 || clearedCount > 0) {
+            console.log(`[Soft Reminder Cron] (${todayYmd}..${horizonYmd}) Tagged: ${taggedCount}, Cleared: ${clearedCount}, Active: ${finalActive.length}`);
+        }
+        return {
+            enabled: true,
+            daysBeforeDue: cfg.softReminderDaysBeforeDue,
+            intervalHours: cfg.softReminderIntervalHours,
+            eligibleCount: eligibleUsernames.length,
+            taggedCount,
+            clearedCount,
+            activeCount: finalActive.length,
+        };
+    } catch (err) {
+        console.error('[Soft Reminder Cron] ERROR:', err);
+        throw err;
+    }
+};
+
+
+/* ==========================================================
    START BACKGROUND SERVICES
 ========================================================== */
 
@@ -766,6 +847,9 @@ export const startBackgroundServices = () => {
         runHotspotMaintenance().catch(err => {
             console.error("[Startup] Initial hotspot maintenance failed:", err);
         });
+        runSoftReminderSync().catch(err => {
+            console.error("[Startup] Initial soft reminder sync failed:", err);
+        });
     };
 
     if (startupMaintenanceDelayMs === 0) {
@@ -777,6 +861,7 @@ export const startBackgroundServices = () => {
 
     // Changed interval to every 30 minutes for better responsiveness to daily changes
     setInterval(runBillingMaintenance, 30 * 60 * 1000); 
+    setInterval(() => runSoftReminderSync().catch(() => {}), 30 * 60 * 1000);
     setInterval(runHotspotMaintenance, 60 * 1000); 
 
     console.log("Background services running.");

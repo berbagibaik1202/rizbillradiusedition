@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import Card from '../../components/common/Card';
-import { ApiSettings, RadiusSettingsConfig } from '../../types';
+import { ApiSettings, RadiusSettingsConfig, RadiusIpPool } from '../../types';
 import { fetchWithAuth } from '~/components/api';
 
 interface NasItem {
@@ -81,9 +81,25 @@ const generateRandomSecret = () => {
 };
 
 const NasRadius: React.FC = () => {
-    const [activeSection, setActiveSection] = useState<'nas' | 'sessions' | 'config'>('nas');
+    const [activeSection, setActiveSection] = useState<'nas' | 'sessions' | 'config' | 'soft_reminder'>('nas');
     const [fullSettings, setFullSettings] = useState<ApiSettings | null>(null);
     const [radiusSettings, setRadiusSettings] = useState<RadiusSettingsConfig>(DEFAULT_RADIUS);
+    const [ipPools, setIpPools] = useState<RadiusIpPool[]>([]);
+    const [softReminderInfo, setSoftReminderInfo] = useState<{
+        activeCount: number;
+        activeUsernames: string[];
+        reminderUrl: string;
+        ros6: string;
+        ros7: string;
+    }>({
+        activeCount: 0,
+        activeUsernames: [],
+        reminderUrl: '',
+        ros6: '',
+        ros7: '',
+    });
+    const [softScriptTab, setSoftScriptTab] = useState<'ros7' | 'ros6'>('ros7');
+    const [softCopied, setSoftCopied] = useState(false);
     const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
     const [isBusy, setIsBusy] = useState<string | null>(null);
 
@@ -211,6 +227,45 @@ const NasRadius: React.FC = () => {
             const data = await res.json();
             if (res.ok && Array.isArray(data.nas)) setNasList(data.nas);
         } catch {}
+    };
+
+    const loadSoftReminderInfo = useCallback(async () => {
+        try {
+            const [srRes, poolsRes] = await Promise.all([
+                fetchWithAuth('/api/radius/soft-reminder/status'),
+                fetchWithAuth('/api/pppoe/ip-pools'),
+            ]);
+            if (srRes.ok) {
+                const sr = await srRes.json();
+                setSoftReminderInfo({
+                    activeCount: Number(sr.activeCount || 0),
+                    activeUsernames: Array.isArray(sr.activeUsernames) ? sr.activeUsernames : [],
+                    reminderUrl: String(sr.reminderUrl || ''),
+                    ros6: String(sr.ros6 || ''),
+                    ros7: String(sr.ros7 || ''),
+                });
+            }
+            if (poolsRes.ok) {
+                const pools = await poolsRes.json();
+                if (Array.isArray(pools)) setIpPools(pools);
+            }
+        } catch {}
+    }, []);
+
+    const handleRunSoftReminderSync = async () => {
+        setIsBusy('soft-sync');
+        setStatusMessage(null);
+        try {
+            const res = await fetchWithAuth('/api/radius/soft-reminder/sync', { method: 'POST' });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.message || 'Gagal menjalankan sync Soft Reminder.');
+            setStatusMessage({ type: 'success', text: data.message });
+            await loadSoftReminderInfo();
+        } catch (err: any) {
+            setStatusMessage({ type: 'error', text: err.message });
+        } finally {
+            setIsBusy(null);
+        }
     };
 
     const loadSessions = async (nasIp = '') => {
@@ -536,6 +591,20 @@ const NasRadius: React.FC = () => {
                     }`}
                 >
                     Pengaturan Server RADIUS &amp; Isolir
+                </button>
+                <button
+                    type="button"
+                    onClick={() => {
+                        setActiveSection('soft_reminder');
+                        void loadSoftReminderInfo();
+                    }}
+                    className={`px-4 py-2 text-sm font-semibold rounded-md transition-colors ${
+                        activeSection === 'soft_reminder'
+                            ? 'bg-amber-500 text-white shadow-sm'
+                            : 'text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700'
+                    }`}
+                >
+                    Soft Reminder {radiusSettings.softReminderEnabled ? '• ON' : ''}
                 </button>
             </div>
 
@@ -1062,6 +1131,223 @@ const NasRadius: React.FC = () => {
                                 {isBusy === 'save-config' ? 'Menyimpan...' : 'Simpan Pengaturan RADIUS'}
                             </button>
                         </div>
+                    </Card>
+                </div>
+            )}
+
+            {/* TAB 4: SOFT REMINDER (UNPAID PRE-DUE CAPTIVE NUDGE) */}
+            {activeSection === 'soft_reminder' && (
+                <div className="space-y-6 pb-8">
+                    <Card className="p-5">
+                        <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b dark:border-gray-700">
+                            <div>
+                                <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
+                                    Pengaturan Soft Reminder (Pengingat Sebelum Jatuh Tempo)
+                                </h3>
+                                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                                    Pelanggan dengan invoice <strong>Unpaid</strong> menjelang jatuh tempo tetap dapat berinternet (tidak diblokir), namun secara berkala diarahkan ke halaman pengingat pembayaran publik.
+                                </p>
+                            </div>
+                            <label className="inline-flex items-center gap-2.5 cursor-pointer select-none px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60">
+                                <input
+                                    type="checkbox"
+                                    checked={Boolean(radiusSettings.softReminderEnabled)}
+                                    onChange={(e) => updateRadiusField('softReminderEnabled', e.target.checked)}
+                                    className="h-4 w-4 text-amber-500 rounded focus:ring-amber-500"
+                                />
+                                <span className="text-sm font-semibold text-gray-800 dark:text-gray-100">
+                                    {radiusSettings.softReminderEnabled ? 'Soft Reminder AKTIF' : 'Soft Reminder Nonaktif'}
+                                </span>
+                            </label>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mt-5">
+                            <div>
+                                <label className={labelClasses}>Mulai H-berapa Sebelum Jatuh Tempo (Hari)</label>
+                                <input
+                                    type="number"
+                                    min={1}
+                                    max={30}
+                                    value={radiusSettings.softReminderDaysBeforeDue ?? 5}
+                                    onChange={(e) => updateRadiusField('softReminderDaysBeforeDue', Math.max(1, Number(e.target.value) || 5))}
+                                    className={inputClasses}
+                                />
+                                <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
+                                    Contoh: <strong>5</strong> → jika jatuh tempo tgl 10, mulai aktif tgl 5.
+                                </p>
+                            </div>
+                            <div>
+                                <label className={labelClasses}>Interval Pengingat (Jam)</label>
+                                <input
+                                    type="number"
+                                    min={1}
+                                    max={72}
+                                    value={radiusSettings.softReminderIntervalHours ?? 4}
+                                    onChange={(e) => updateRadiusField('softReminderIntervalHours', Math.max(1, Number(e.target.value) || 4))}
+                                    className={inputClasses}
+                                />
+                                <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
+                                    ± {Math.max(1, Math.floor(24 / Math.max(1, Number(radiusSettings.softReminderIntervalHours || 4))))}x pengingat per hari (cooldown MikroTik).
+                                </p>
+                            </div>
+                            <div>
+                                <label className={labelClasses}>RADIUS IP Pool Unpaid (Opsional)</label>
+                                <select
+                                    value={radiusSettings.softReminderPoolName || ''}
+                                    onChange={(e) => updateRadiusField('softReminderPoolName', e.target.value)}
+                                    className={inputClasses}
+                                >
+                                    <option value="">— Tanpa ganti IP Pool (Address-List saja) —</option>
+                                    {ipPools.map((p) => (
+                                        <option key={p.poolName} value={p.poolName}>
+                                            {p.poolName} ({p.startIp} - {p.endIp})
+                                        </option>
+                                    ))}
+                                </select>
+                                <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
+                                    Buat pool di menu <strong>PPPoE Profiles → + Tambah IP Pool RADIUS</strong>.
+                                </p>
+                            </div>
+                            <div>
+                                <label className={labelClasses}>Nama MikroTik Address-List</label>
+                                <input
+                                    type="text"
+                                    value={radiusSettings.softReminderAddressList || 'UNPAID'}
+                                    onChange={(e) => updateRadiusField('softReminderAddressList', e.target.value)}
+                                    placeholder="UNPAID"
+                                    className={`${inputClasses} font-mono`}
+                                />
+                                <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
+                                    Dikirim FreeRADIUS via <code className="font-mono">Mikrotik-Address-List</code>.
+                                </p>
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+                            <div>
+                                <label className={labelClasses}>Judul Halaman Reminder Pelanggan</label>
+                                <input
+                                    type="text"
+                                    value={radiusSettings.softReminderTitle || ''}
+                                    onChange={(e) => updateRadiusField('softReminderTitle', e.target.value)}
+                                    placeholder="Pengingat Jatuh Tempo Tagihan"
+                                    className={inputClasses}
+                                />
+                            </div>
+                            <div>
+                                <label className={labelClasses}>URL Halaman Publik Reminder</label>
+                                <div className="mt-1 flex items-center gap-2">
+                                    <input
+                                        type="text"
+                                        readOnly
+                                        value={softReminderInfo.reminderUrl || `${window.location.origin}/#unpaid-reminder`}
+                                        className={`${inputClasses} mt-0 font-mono text-xs bg-slate-100 dark:bg-slate-800`}
+                                    />
+                                    <a
+                                        href="/#unpaid-reminder"
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="px-3 py-2 text-xs font-semibold rounded-md bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 whitespace-nowrap"
+                                    >
+                                        Preview
+                                    </a>
+                                </div>
+                            </div>
+                            <div className="md:col-span-2">
+                                <label className={labelClasses}>Pesan Pengingat untuk Pelanggan</label>
+                                <textarea
+                                    rows={2}
+                                    value={radiusSettings.softReminderMessage || ''}
+                                    onChange={(e) => updateRadiusField('softReminderMessage', e.target.value)}
+                                    placeholder="Tagihan internet Anda akan segera jatuh tempo. Silakan lakukan pembayaran agar layanan tetap aktif tanpa gangguan."
+                                    className={inputClasses}
+                                />
+                            </div>
+                        </div>
+
+                        <div className="mt-5 pt-4 border-t dark:border-gray-700 flex flex-wrap items-center justify-between gap-3">
+                            <div className="text-xs text-gray-600 dark:text-gray-300">
+                                Status saat ini:{' '}
+                                <span className="font-semibold text-amber-600 dark:text-amber-400">
+                                    {softReminderInfo.activeCount} pelanggan
+                                </span>{' '}
+                                sedang ditandai dalam daftar Soft Reminder (<code className="font-mono">{radiusSettings.softReminderAddressList || 'UNPAID'}</code>).
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                                <button
+                                    type="button"
+                                    onClick={handleRunSoftReminderSync}
+                                    disabled={!!isBusy}
+                                    className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-md text-sm font-semibold disabled:opacity-50"
+                                >
+                                    {isBusy === 'soft-sync' ? 'Menyinkronkan...' : 'Jalankan Sync Soft Reminder Sekarang'}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={async () => {
+                                        await handleSaveRadiusSettings();
+                                        await loadSoftReminderInfo();
+                                    }}
+                                    disabled={!!isBusy}
+                                    className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md text-sm font-semibold disabled:opacity-50"
+                                >
+                                    {isBusy === 'save-config' ? 'Menyimpan...' : 'Simpan Pengaturan'}
+                                </button>
+                            </div>
+                        </div>
+                    </Card>
+
+                    {/* Script Generator MikroTik Soft Reminder */}
+                    <Card className="p-5">
+                        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                            <div>
+                                <h4 className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                                    Script MikroTik — Soft Reminder (Tanpa Blokir Internet)
+                                </h4>
+                                <p className="text-xs text-gray-500 dark:text-gray-400">
+                                    Simpan pengaturan terlebih dahulu jika mengubah interval jam / address-list agar script ter-update.
+                                </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setSoftScriptTab('ros7')}
+                                    className={`px-3 py-1.5 text-xs font-semibold rounded-md ${
+                                        softScriptTab === 'ros7'
+                                            ? 'bg-indigo-600 text-white'
+                                            : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200'
+                                    }`}
+                                >
+                                    RouterOS v7
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setSoftScriptTab('ros6')}
+                                    className={`px-3 py-1.5 text-xs font-semibold rounded-md ${
+                                        softScriptTab === 'ros6'
+                                            ? 'bg-indigo-600 text-white'
+                                            : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200'
+                                    }`}
+                                >
+                                    RouterOS v6
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const text = softScriptTab === 'ros7' ? softReminderInfo.ros7 : softReminderInfo.ros6;
+                                        navigator.clipboard.writeText(text || '');
+                                        setSoftCopied(true);
+                                        setTimeout(() => setSoftCopied(false), 2000);
+                                    }}
+                                    className="px-3 py-1.5 text-xs font-semibold rounded-md bg-emerald-600 hover:bg-emerald-700 text-white"
+                                >
+                                    {softCopied ? 'Tersalin!' : 'Copy Script'}
+                                </button>
+                            </div>
+                        </div>
+                        <pre className="p-4 rounded-lg bg-slate-950 text-emerald-300 text-xs font-mono overflow-x-auto max-h-80 leading-relaxed">
+                            {softScriptTab === 'ros7' ? softReminderInfo.ros7 : softReminderInfo.ros6}
+                        </pre>
                     </Card>
                 </div>
             )}

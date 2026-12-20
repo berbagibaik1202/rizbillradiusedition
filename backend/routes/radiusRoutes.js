@@ -2,6 +2,7 @@ import express from 'express';
 import pool from '../db.js';
 import { getSettings } from '../utils.js';
 import radiusService from '../radiusService.js';
+import { runSoftReminderSync } from '../cronJobs.js';
 
 const router = express.Router();
 
@@ -312,6 +313,53 @@ router.get('/mikrotik-script', async (req, res) => {
         });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message || 'Gagal membuat script MikroTik.' });
+    }
+});
+
+// GET /api/radius/soft-reminder/status - Active count & ROS v6/v7 script bundle
+router.get('/soft-reminder/status', async (req, res) => {
+    try {
+        const settings = await getSettings();
+        const cfg = radiusService.normalizeRadiusSettings(settings?.radius);
+        const baseUrl = String(settings?.app?.baseUrl || '').replace(/\/+$/, '');
+        const reminderUrl = baseUrl
+            ? `${baseUrl}/#unpaid-reminder`
+            : 'https://billing.domainanda.com/#unpaid-reminder';
+
+        const activeUsernames = await radiusService.listSoftReminderActiveUsernames(cfg).catch(() => []);
+        const scripts = radiusService.generateMikrotikSoftReminderScriptsBundle({
+            reminderUrl,
+            addressList: cfg.softReminderAddressList,
+            intervalHours: cfg.softReminderIntervalHours,
+        });
+
+        res.json({
+            success: true,
+            enabled: cfg.softReminderEnabled,
+            activeCount: activeUsernames.length,
+            activeUsernames,
+            reminderUrl,
+            ros6: scripts.ros6,
+            ros7: scripts.ros7,
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message || 'Gagal memuat status Soft Reminder.' });
+    }
+});
+
+// POST /api/radius/soft-reminder/sync - Manually run Soft Reminder sync right now
+router.post('/soft-reminder/sync', async (req, res) => {
+    try {
+        const result = await runSoftReminderSync();
+        res.json({
+            success: true,
+            ...result,
+            message: result.enabled
+                ? `Soft Reminder selesai: ${result.activeCount} pelanggan aktif dalam pengingat (${result.taggedCount} baru ditandai, ${result.clearedCount} dibersihkan).`
+                : `Soft Reminder nonaktif: ${result.clearedCount} pelanggan dibersihkan dari pengingat.`,
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message || 'Gagal menjalankan sync Soft Reminder.' });
     }
 });
 

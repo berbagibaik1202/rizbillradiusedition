@@ -8,10 +8,11 @@ import ResellerDashboard from './screens/ResellerDashboard';
 import TechnicianDashboard, { TechnicianPage } from './screens/TechnicianDashboard';
 import Chatbot from './components/common/Chatbot';
 import PublicPaymentPage from './screens/PublicPaymentPage'; // Import halaman baru
+import UnpaidReminderPage from './screens/UnpaidReminderPage';
 import appLogo from './logo.png';
 import NotificationBell from './components/admin/NotificationBell';
 
-type Route = 'admin' | 'login' | 'portal' | 'loading' | 'pay'; // Tambahkan rute 'pay'
+type Route = 'admin' | 'login' | 'portal' | 'loading' | 'pay' | 'unpaid-reminder'; // Tambahkan rute 'pay' & 'unpaid-reminder'
 type Theme = 'light' | 'dark';
 type AdminPage = 'dashboard' | 'customers' | 'billing' | 'transactions' | 'reports' | 'packages' | 'complaints' | 'map' | 'odp' | 'odc' | 'fiber_calculator' | 'nas_radius' | 'vpn_management' | 'pppoe_users' | 'pppoe_active' | 'pppoe_profiles' | 'hotspot_users' | 'hotspot_profiles' | 'hotspot_vouchers' | 'hotspot_active' | 'users' | 'settings' | 'whatsapp' | 'acs_devices' | 'apiKey' | 'ppob_management' | 'ppob_transactions' | 'olt_management';
 
@@ -238,7 +239,7 @@ const App: React.FC = () => {
     const handleHashChange = () => {
         const hash = window.location.hash.substring(1);
         const hashParts = hash.split('/');
-        const baseRoute = hashParts[0] as 'admin' | 'technician' | 'portal' | 'login' | 'pay';
+        const baseRoute = hashParts[0] as 'admin' | 'technician' | 'portal' | 'login' | 'pay' | 'unpaid-reminder';
         const pageName = hashParts[1] as AdminPage | TechnicianPage;
 
         switch (baseRoute) {
@@ -254,6 +255,9 @@ const App: React.FC = () => {
             case 'pay':
                 setInvoiceIdForPayment(hashParts[1] || null);
                 setRoute('pay');
+                break;
+            case 'unpaid-reminder':
+                setRoute('unpaid-reminder');
                 break;
             default:
                 if (loggedInAdmin) {
@@ -275,11 +279,10 @@ const App: React.FC = () => {
         }
     };
     
-    if (route !== 'loading' && route !== 'pay') {
+    if (route !== 'loading' && route !== 'pay' && route !== 'unpaid-reminder') {
         if (loggedInAdmin) {
             const currentBaseRoute = window.location.hash.substring(1).split('/')[0];
-            // Hanya redirect jika rute saat ini BUKAN 'admin' ATAU 'technician'
-            if (currentBaseRoute !== 'admin' && currentBaseRoute !== 'technician') {
+            if (currentBaseRoute !== 'admin' && currentBaseRoute !== 'technician' && currentBaseRoute !== 'unpaid-reminder' && currentBaseRoute !== 'pay') {
                 window.location.hash = loggedInAdmin.role === 'technician' ? 'technician/tasks' : 'admin';
             }
         } else if (loggedInCustomer) {
@@ -367,6 +370,9 @@ const App: React.FC = () => {
                 return <div className="flex items-center justify-center w-full h-full p-4 md:p-6 lg:p-8"><PublicPaymentPage invoiceId={invoiceIdForPayment} /></div>;
             }
             return <div className="text-center p-10">Invalid payment link.</div>;
+
+        case 'unpaid-reminder':
+            return <UnpaidReminderPage />;
 
         case 'loading':
         default:
@@ -465,7 +471,7 @@ const App: React.FC = () => {
                     </button>
                 </div>
             ) : (
-              (route !== 'pay') &&
+              (route !== 'pay' && route !== 'unpaid-reminder') &&
               <>
                 <a
                   href="#admin"

@@ -20,6 +20,13 @@ export const defaultSettings = {
         isolirRateLimit: '128k/128k',
         isolirRedirectUrl: '',
         defaultCoaPort: 3799,
+        softReminderEnabled: false,
+        softReminderDaysBeforeDue: 5,
+        softReminderIntervalHours: 4,
+        softReminderPoolName: 'pool-unpaid',
+        softReminderAddressList: 'UNPAID',
+        softReminderTitle: 'Pengingat Jatuh Tempo Tagihan',
+        softReminderMessage: 'Tagihan internet Anda akan segera jatuh tempo. Silakan lakukan pembayaran sebelum tanggal jatuh tempo agar layanan tetap aktif tanpa gangguan.',
     },
     vpn: {
         serverAddress: '',

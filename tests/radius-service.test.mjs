@@ -207,3 +207,16 @@ test('generateMikrotikRadiusScriptsBundle supports full URL isolir redirect via 
     assert.ok(!bundle.ros7.includes('[:resolve "https://'));
     assert.ok(bundle.ros6.includes('action=deny redirect-to="rizki-tech.com/isolir/"'));
 });
+
+test('generateMikrotikSoftReminderScriptsBundle generates non-blocking cooldown redirect rules for ROS v6 & v7', () => {
+    const bundle = radiusService.generateMikrotikSoftReminderScriptsBundle({
+        reminderUrl: 'https://radbill.rizki-tech.com/#unpaid-reminder',
+        addressList: 'UNPAID',
+        intervalHours: 6,
+    });
+    assert.ok(bundle.ros7.includes('action=redirect action-data="https://radbill.rizki-tech.com/#unpaid-reminder"'));
+    assert.ok(bundle.ros7.includes('address-list=UNPAID_SEEN address-list-timeout=6h'));
+    assert.ok(bundle.ros7.includes('src-address-list=UNPAID src-address-list=!UNPAID_SEEN'));
+    assert.ok(!bundle.ros7.includes('action=drop'));
+    assert.ok(bundle.ros6.includes('action=deny redirect-to="radbill.rizki-tech.com/#unpaid-reminder"'));
+});

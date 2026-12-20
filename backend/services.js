@@ -268,6 +268,25 @@ export const restoreCustomerProfile = async (customerId, invoice = null) => {
     }
 
     if (String(customer.status || '').trim().toLowerCase() !== 'suspended') {
+        if (customer.pppoeUsername) {
+            try {
+                const settings = await getSettings();
+                const cfg = radiusService.normalizeRadiusSettings(settings?.radius);
+                if (cfg.softReminderEnabled) {
+                    const excludeSql = invoice?.id ? ' AND id <> ?' : '';
+                    const params = invoice?.id ? [customerId, invoice.id] : [customerId];
+                    const [[remaining]] = await pool.query(
+                        `SELECT COUNT(*) AS cnt FROM invoices WHERE customerId = ? AND status IN ('Unpaid', 'Overdue')${excludeSql}`,
+                        params
+                    );
+                    if (Number(remaining?.cnt || 0) === 0) {
+                        await radiusService.clearSoftReminderInRadius(customer.pppoeUsername, cfg);
+                    }
+                }
+            } catch (softErr) {
+                console.warn(`[Service] Soft reminder cleanup failed for ${customer.pppoeUsername}:`, softErr.message);
+            }
+        }
         console.log(`[Service] Skipping profile restoration for customer ${customerId}: Not suspended or no PPPoE user linked.`);
         return;
     }

@@ -5,6 +5,7 @@ import whatsappService from '../whatsappService.js';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import tripayService from '../tripayService.js';
+import radiusService from '../radiusService.js';
 import { resolveBackupDownloadToken } from '../utils/databaseBackup.js';
 import http from 'node:http';
 import https from 'node:https';
@@ -619,6 +620,126 @@ router.get('/invoice/:invoiceId', async (req, res) => {
     } catch (error) {
         console.error(`[Public API] Error fetching invoice ${invoiceId}:`, error);
         res.status(500).json({ message: 'Internal server error.' });
+    }
+});
+
+// GET /api/public/unpaid-reminder - Detect customer by active RADIUS IP or manual lookup query
+router.get('/unpaid-reminder', async (req, res) => {
+    try {
+        const settings = await getSettings();
+        const cfg = radiusService.normalizeRadiusSettings(settings?.radius);
+        const appName = settings?.app?.appName || 'ISP Billing';
+        const appLogoUrl = settings?.app?.appLogoUrl || '/logo.png';
+        const queryInput = String(req.query.query || '').trim();
+
+        const rawForwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+        const clientIp = String(req.query.ip || rawForwarded || req.ip || '')
+            .replace(/^::ffff:/i, '')
+            .trim();
+
+        let customer = null;
+        let detectedBy = null;
+
+        // 1. Manual lookup by phone / customer ID / PPPoE username
+        if (queryInput) {
+            const digitsOnly = queryInput.replace(/\D/g, '');
+            const [rows] = await pool.query(
+                `SELECT c.id, c.name, c.phone, c.pppoeUsername, p.name AS packageName
+                 FROM customers c
+                 LEFT JOIN packages p ON c.packageId = p.id
+                 WHERE c.id = ?
+                    OR LOWER(c.pppoeUsername) = LOWER(?)
+                    OR c.phone = ?
+                    ${digitsOnly.length >= 8 ? 'OR REPLACE(REPLACE(c.phone, "+", ""), "-", "") LIKE ?' : ''}
+                 LIMIT 1`,
+                digitsOnly.length >= 8
+                    ? [queryInput, queryInput, queryInput, `%${digitsOnly.slice(-9)}`]
+                    : [queryInput, queryInput, queryInput]
+            );
+            if (rows.length > 0) {
+                customer = rows[0];
+                detectedBy = 'query';
+            }
+        }
+
+        // 2. Auto-detect via active RADIUS session IP (radacct.framedipaddress)
+        if (!customer && clientIp && /^\d{1,3}(\.\d{1,3}){3}$/.test(clientIp)) {
+            try {
+                const rPool = await radiusService.getRadiusPool(cfg);
+                const [acctRows] = await rPool.query(
+                    `SELECT username
+                     FROM radacct
+                     WHERE framedipaddress = ? AND acctstoptime IS NULL
+                     ORDER BY acctstarttime DESC
+                     LIMIT 1`,
+                    [clientIp]
+                );
+                const detectedUsername = String(acctRows?.[0]?.username || '').trim();
+                if (detectedUsername) {
+                    const [custRows] = await pool.query(
+                        `SELECT c.id, c.name, c.phone, c.pppoeUsername, p.name AS packageName
+                         FROM customers c
+                         LEFT JOIN packages p ON c.packageId = p.id
+                         WHERE LOWER(c.pppoeUsername) = LOWER(?)
+                         LIMIT 1`,
+                        [detectedUsername]
+                    );
+                    if (custRows.length > 0) {
+                        customer = custRows[0];
+                        detectedBy = 'ip';
+                    }
+                }
+            } catch (radErr) {
+                console.warn('[Public API] Unpaid reminder RADIUS IP lookup failed:', radErr.message);
+            }
+        }
+
+        let invoice = null;
+        let daysUntilDue = null;
+        if (customer) {
+            const [invRows] = await pool.query(
+                `SELECT id, amount, dueDate, status, billingPeriodStart, billingPeriodEnd
+                 FROM invoices
+                 WHERE customerId = ? AND status IN ('Unpaid', 'Overdue')
+                 ORDER BY dueDate ASC
+                 LIMIT 1`,
+                [customer.id]
+            );
+            if (invRows.length > 0) {
+                invoice = invRows[0];
+                if (invoice.dueDate) {
+                    const dueMs = new Date(invoice.dueDate).setHours(0, 0, 0, 0);
+                    const todayMs = new Date().setHours(0, 0, 0, 0);
+                    daysUntilDue = Math.round((dueMs - todayMs) / (24 * 60 * 60 * 1000));
+                }
+            }
+        }
+
+        res.json({
+            appName,
+            appLogoUrl,
+            title: cfg.softReminderTitle,
+            message: cfg.softReminderMessage,
+            detectedIp: clientIp,
+            detectedBy,
+            matched: Boolean(customer),
+            customer: customer ? {
+                id: customer.id,
+                name: customer.name,
+                packageName: customer.packageName || '-',
+            } : null,
+            invoice: invoice ? {
+                id: invoice.id,
+                amount: Number(invoice.amount || 0),
+                dueDate: invoice.dueDate,
+                status: invoice.status,
+                daysUntilDue,
+                paymentHashUrl: `/#pay/${invoice.id}`,
+            } : null,
+        });
+    } catch (error) {
+        console.error('[Public API] Unpaid reminder error:', error);
+        res.status(500).json({ message: 'Gagal memuat informasi pengingat tagihan.' });
     }
 });
 

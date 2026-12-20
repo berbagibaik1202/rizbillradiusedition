@@ -21,6 +21,13 @@ export const DEFAULT_RADIUS_SETTINGS = {
     isolirRateLimit: '128k/128k',
     isolirRedirectUrl: '',
     defaultCoaPort: 3799,
+    softReminderEnabled: false,
+    softReminderDaysBeforeDue: 5,
+    softReminderIntervalHours: 4,
+    softReminderPoolName: 'pool-unpaid',
+    softReminderAddressList: 'UNPAID',
+    softReminderTitle: 'Pengingat Jatuh Tempo Tagihan',
+    softReminderMessage: 'Tagihan internet Anda akan segera jatuh tempo. Silakan lakukan pembayaran sebelum tanggal jatuh tempo agar layanan tetap aktif tanpa gangguan.',
 };
 
 let cachedExternalPool = null;
@@ -46,6 +53,13 @@ export const normalizeRadiusSettings = (raw = {}) => {
         isolirRateLimit: String(raw?.isolirRateLimit || '128k/128k').trim() || '128k/128k',
         isolirRedirectUrl: String(raw?.isolirRedirectUrl || '').trim(),
         defaultCoaPort: Number(raw?.defaultCoaPort || 3799) || 3799,
+        softReminderEnabled: Boolean(raw?.softReminderEnabled),
+        softReminderDaysBeforeDue: Math.min(30, Math.max(1, Number(raw?.softReminderDaysBeforeDue ?? 5) || 5)),
+        softReminderIntervalHours: Math.min(72, Math.max(1, Number(raw?.softReminderIntervalHours ?? 4) || 4)),
+        softReminderPoolName: String(raw?.softReminderPoolName ?? 'pool-unpaid').trim(),
+        softReminderAddressList: String(raw?.softReminderAddressList || 'UNPAID').trim() || 'UNPAID',
+        softReminderTitle: String(raw?.softReminderTitle || 'Pengingat Jatuh Tempo Tagihan').trim(),
+        softReminderMessage: String(raw?.softReminderMessage || 'Tagihan internet Anda akan segera jatuh tempo. Silakan lakukan pembayaran sebelum tanggal jatuh tempo agar layanan tetap aktif tanpa gangguan.').trim(),
     };
 };
 
@@ -613,9 +627,114 @@ export const disconnectRadiusUser = async (username, radiusSettingsOverride = nu
     return results;
 };
 
+export const enableSoftReminderInRadius = async (username, radiusSettingsOverride = null) => {
+    const cleanUser = String(username || '').trim();
+    if (!cleanUser) return { username: cleanUser, changed: false };
+    const settings = radiusSettingsOverride ? { radius: radiusSettingsOverride } : await getSettings();
+    const cfg = normalizeRadiusSettings(settings?.radius);
+    const rPool = await getRadiusPool(cfg);
+
+    const addressList = cfg.softReminderAddressList || 'UNPAID';
+    const poolName = String(cfg.softReminderPoolName || '').trim();
+
+    let usePool = false;
+    if (poolName) {
+        try {
+            await ensureRadippoolTable(rPool);
+            const [[poolRow]] = await rPool.query(
+                'SELECT COUNT(*) AS cnt FROM radippool WHERE pool_name = ?',
+                [poolName]
+            );
+            usePool = Number(poolRow?.cnt || 0) > 0;
+        } catch (_) {
+            usePool = false;
+        }
+    }
+
+    const [[existingListRow]] = await rPool.query(
+        "SELECT value FROM radreply WHERE username = ? AND attribute = 'Mikrotik-Address-List' LIMIT 1",
+        [cleanUser]
+    );
+    const [[existingPoolRow]] = await rPool.query(
+        "SELECT value FROM radcheck WHERE username = ? AND attribute = 'Pool-Name' LIMIT 1",
+        [cleanUser]
+    );
+
+    const alreadyList = String(existingListRow?.value || '') === addressList;
+    const alreadyPool = usePool
+        ? String(existingPoolRow?.value || '') === poolName
+        : !existingPoolRow;
+
+    if (alreadyList && alreadyPool) {
+        return { username: cleanUser, changed: false, addressList, poolName: usePool ? poolName : '' };
+    }
+
+    await rPool.query("DELETE FROM radreply WHERE username = ? AND attribute = 'Mikrotik-Address-List'", [cleanUser]);
+    await rPool.query(
+        "INSERT INTO radreply (username, attribute, op, value) VALUES (?, 'Mikrotik-Address-List', ':=', ?)",
+        [cleanUser, addressList]
+    );
+
+    await rPool.query("DELETE FROM radcheck WHERE username = ? AND attribute = 'Pool-Name'", [cleanUser]);
+    if (usePool) {
+        await rPool.query(
+            "INSERT INTO radcheck (username, attribute, op, value) VALUES (?, 'Pool-Name', ':=', ?)",
+            [cleanUser, poolName]
+        );
+    }
+
+    const coaResults = await disconnectRadiusUser(cleanUser, cfg).catch(() => []);
+    return { username: cleanUser, changed: true, addressList, poolName: usePool ? poolName : '', coaResults };
+};
+
+export const clearSoftReminderInRadius = async (username, radiusSettingsOverride = null, { disconnect = true } = {}) => {
+    const cleanUser = String(username || '').trim();
+    if (!cleanUser) return { username: cleanUser, changed: false };
+    const settings = radiusSettingsOverride ? { radius: radiusSettingsOverride } : await getSettings();
+    const cfg = normalizeRadiusSettings(settings?.radius);
+    const rPool = await getRadiusPool(cfg);
+
+    const addressList = cfg.softReminderAddressList || 'UNPAID';
+    const poolName = String(cfg.softReminderPoolName || '').trim();
+
+    const [delList] = await rPool.query(
+        "DELETE FROM radreply WHERE username = ? AND attribute = 'Mikrotik-Address-List' AND value = ?",
+        [cleanUser, addressList]
+    );
+    let delPoolAffected = 0;
+    if (poolName) {
+        const [delPool] = await rPool.query(
+            "DELETE FROM radcheck WHERE username = ? AND attribute = 'Pool-Name' AND value = ?",
+            [cleanUser, poolName]
+        );
+        delPoolAffected = Number(delPool?.affectedRows || 0);
+    }
+
+    const changed = Number(delList?.affectedRows || 0) > 0 || delPoolAffected > 0;
+    if (!changed) {
+        return { username: cleanUser, changed: false };
+    }
+
+    const coaResults = disconnect ? await disconnectRadiusUser(cleanUser, cfg).catch(() => []) : [];
+    return { username: cleanUser, changed: true, coaResults };
+};
+
+export const listSoftReminderActiveUsernames = async (radiusSettingsOverride = null) => {
+    const settings = radiusSettingsOverride ? { radius: radiusSettingsOverride } : await getSettings();
+    const cfg = normalizeRadiusSettings(settings?.radius);
+    const rPool = await getRadiusPool(cfg);
+    const addressList = cfg.softReminderAddressList || 'UNPAID';
+    const [rows] = await rPool.query(
+        "SELECT DISTINCT username FROM radreply WHERE attribute = 'Mikrotik-Address-List' AND value = ? ORDER BY username ASC",
+        [addressList]
+    );
+    return (rows || []).map((r) => String(r.username || '').trim()).filter(Boolean);
+};
+
 export const isolateCustomerInRadius = async (username, radiusSettingsOverride = null) => {
     const settings = radiusSettingsOverride ? { radius: radiusSettingsOverride } : await getSettings();
     const cfg = normalizeRadiusSettings(settings?.radius);
+    await clearSoftReminderInRadius(username, cfg, { disconnect: false }).catch(() => {});
     await ensureIsolirGroup(cfg);
     await syncPppoeUserToRadius({ username, groupname: cfg.isolirGroupName }, cfg);
     const coaResults = await disconnectRadiusUser(username, cfg);
@@ -625,6 +744,7 @@ export const isolateCustomerInRadius = async (username, radiusSettingsOverride =
 export const restoreCustomerInRadius = async (username, targetGroupName, radiusSettingsOverride = null) => {
     const settings = radiusSettingsOverride ? { radius: radiusSettingsOverride } : await getSettings();
     const cfg = normalizeRadiusSettings(settings?.radius);
+    await clearSoftReminderInRadius(username, cfg, { disconnect: false }).catch(() => {});
     await syncPppoeUserToRadius({ username, groupname: targetGroupName }, cfg);
     const coaResults = await disconnectRadiusUser(username, cfg);
     return { username, groupname: targetGroupName, coaResults };
@@ -1340,6 +1460,56 @@ export const generateMikrotikRadiusScriptsBundle = (opts = {}) => {
     };
 };
 
+export const generateMikrotikSoftReminderScript = ({
+    reminderUrl = 'https://billing.domainanda.com/#unpaid-reminder',
+    addressList = 'UNPAID',
+    intervalHours = 4,
+    rosVersion = 'v7',
+} = {}) => {
+    const isV6 = String(rosVersion || '').toLowerCase().includes('6');
+    const cleanList = String(addressList || 'UNPAID').trim() || 'UNPAID';
+    const seenList = `${cleanList}_SEEN`;
+    const hours = Math.min(72, Math.max(1, Number(intervalHours || 4) || 4));
+    const rawUrl = String(reminderUrl || 'https://billing.domainanda.com/#unpaid-reminder').trim();
+
+    let reminderHost = 'billing.domainanda.com';
+    let urlV7 = rawUrl;
+    let urlV6 = rawUrl.replace(/^https?:\/\//i, '');
+    try {
+        const parsed = new URL(/^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`);
+        reminderHost = parsed.hostname;
+        urlV7 = parsed.toString();
+        urlV6 = `${parsed.host}${parsed.pathname}${parsed.search}${parsed.hash}`;
+    } catch (_) {}
+
+    const proxyRule = isV6
+        ? `/ip proxy access add action=deny redirect-to="${urlV6}" comment="SOFT-REMINDER-REDIRECT"`
+        : `/ip proxy access add action=redirect action-data="${urlV7}" comment="SOFT-REMINDER-REDIRECT"`;
+
+    return `# ============================================================
+# Soft Reminder (Unpaid Pre-Due) — MikroTik RouterOS ${isV6 ? 'v6' : 'v7'}
+# Address-List: ${cleanList} | Cooldown: ${hours} jam (${Math.max(1, Math.floor(24 / hours))}x/hari)
+# Internet TETAP AKTIF (tidak di-drop), hanya redirect HTTP berkala
+# ============================================================
+
+# 1. Aktifkan Web Proxy MikroTik (jika belum aktif)
+/ip proxy set enabled=yes port=8080
+/ip proxy access add dst-host=${reminderHost} action=allow comment="SOFT-REMINDER-ALLOW-BILLING"
+${proxyRule}
+
+# 2. Redirect HTTP ke halaman Soft Reminder HANYA jika belum masuk cooldown (${seenList})
+/ip firewall nat add chain=dstnat protocol=tcp dst-port=80 src-address-list=${cleanList} src-address-list=!${seenList} action=redirect to-ports=8080 comment="SOFT-REMINDER-HTTP-REDIRECT"
+
+# 3. Catat IP ke cooldown (${seenList}) selama ${hours} jam agar browsing selanjutnya lancar
+/ip firewall mangle add chain=prerouting protocol=tcp dst-port=80 src-address-list=${cleanList} src-address-list=!${seenList} action=add-src-to-address-list address-list=${seenList} address-list-timeout=${hours}h passthrough=yes comment="SOFT-REMINDER-COOLDOWN-${hours}H"
+`;
+};
+
+export const generateMikrotikSoftReminderScriptsBundle = (opts = {}) => ({
+    ros6: generateMikrotikSoftReminderScript({ ...opts, rosVersion: 'v6' }),
+    ros7: generateMikrotikSoftReminderScript({ ...opts, rosVersion: 'v7' }),
+});
+
 // ============================================================
 // Import Parser: MikroTik .rsc / CSV / JSON -> PPPoE User List
 // ============================================================
@@ -1628,6 +1798,9 @@ export default {
     syncHotspotVoucherToRadius,
     syncHotspotProfileToRadius,
     disconnectRadiusUser,
+    enableSoftReminderInRadius,
+    clearSoftReminderInRadius,
+    listSoftReminderActiveUsernames,
     isolateCustomerInRadius,
     restoreCustomerInRadius,
     deleteRadiusUser,
@@ -1654,6 +1827,8 @@ export default {
     getLocalRadiusPorts,
     generateMikrotikRadiusScript,
     generateMikrotikRadiusScriptsBundle,
+    generateMikrotikSoftReminderScript,
+    generateMikrotikSoftReminderScriptsBundle,
     parseMikrotikPppoeImport,
     exportPppoeUsersToMikrotikRsc,
     exportPppoeUsersToCsv,

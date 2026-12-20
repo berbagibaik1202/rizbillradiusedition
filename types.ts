@@ -507,6 +507,13 @@ export interface RadiusSettingsConfig {
   isolirRateLimit: string;
   isolirRedirectUrl: string;
   defaultCoaPort: number;
+  softReminderEnabled?: boolean;
+  softReminderDaysBeforeDue?: number;
+  softReminderIntervalHours?: number;
+  softReminderPoolName?: string;
+  softReminderAddressList?: string;
+  softReminderTitle?: string;
+  softReminderMessage?: string;
 }
 
 export interface ApiSettings {
