@@ -1277,11 +1277,13 @@ export const generateMikrotikRadiusScript = ({
 
     const buildIsolirFirewallBlock = (versionLabel) => {
         if (isFullUrl) {
-            const redirectTarget = isV6 ? isolirUrlV6 : isolirUrlV7;
+            const proxyRedirectRule = isV6
+                ? `/ip proxy access add action=deny redirect-to="${isolirUrlV6}" comment="REDIRECT-ISOLIR-URL"`
+                : `/ip proxy access add action=redirect action-data="${isolirUrlV7}" comment="REDIRECT-ISOLIR-URL"`;
             return `# 6. Web Proxy & Firewall Redirect Halaman Isolir (${versionLabel} — URL Redirect)
 /ip proxy set enabled=yes port=8080
 /ip proxy access add dst-host=${isolirHostOnly} action=allow comment="ALLOW-ISOLIR-HOST"
-/ip proxy access add action=deny redirect-to="${redirectTarget}" comment="REDIRECT-ISOLIR-URL"
+${proxyRedirectRule}
 /ip firewall nat add chain=dstnat protocol=tcp dst-port=80 src-address-list=${isolirAddressList} action=redirect to-ports=8080 comment="REDIRECT-ISOLIR-HTTP"
 /ip firewall filter add chain=forward src-address-list=${isolirAddressList} dst-address=${isolirAddrExpr} action=accept comment="ALLOW-ISOLIR-PAGE"
 /ip firewall filter add chain=forward src-address-list=${isolirAddressList} protocol=udp dst-port=53 action=accept comment="ALLOW-ISOLIR-DNS"

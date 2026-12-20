@@ -202,8 +202,8 @@ test('generateMikrotikRadiusScriptsBundle supports full URL isolir redirect via 
     });
     assert.ok(bundle.ros7.includes('/ip proxy set enabled=yes port=8080'));
     assert.ok(bundle.ros7.includes('dst-host=rizki-tech.com action=allow'));
-    assert.ok(bundle.ros7.includes('redirect-to="https://rizki-tech.com/isolir/"'));
+    assert.ok(bundle.ros7.includes('action=redirect action-data="https://rizki-tech.com/isolir/"'));
     assert.ok(bundle.ros7.includes('dst-address=[:resolve "rizki-tech.com"]'));
     assert.ok(!bundle.ros7.includes('[:resolve "https://'));
-    assert.ok(bundle.ros6.includes('redirect-to="rizki-tech.com/isolir/"'));
+    assert.ok(bundle.ros6.includes('action=deny redirect-to="rizki-tech.com/isolir/"'));
 });
