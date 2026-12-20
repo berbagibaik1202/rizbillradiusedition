@@ -58,23 +58,33 @@ const ouiVendorMap = {
    PATH CONSTANTS
 ============================================================ */
 export const RX_POWER_PATHS = [ 
+    'VirtualParameters.RXPower',
+    'VirtualParameters.rxPower',
+    'VirtualParameters.redaman',
+    'VirtualParameters.OpticalPower',
     'Device.PON.Interface.*.Optical.SignalLevel', 
     'Device.Optical.Interface.*.OpticalSignalLevel',
-    'InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPONConnection.1.X_HW_OpticalModule.RXPower', 
-    'InternetGatewayDevice.WANDevice.1.X_HW_OptModule.1.RXPower', 
+    'InternetGatewayDevice.WANDevice.*.WANConnectionDevice.*.WANPONConnection.*.X_HW_OpticalModule.RXPower', 
+    'InternetGatewayDevice.WANDevice.*.X_HW_OptModule.*.RXPower', 
     'InternetGatewayDevice.WANDevice.*.X_ZTE-COM_WANPONInterfaceConfig.RXPower', 
     'InternetGatewayDevice.WANDevice.*.X_GponInterafceConfig.RXPower', 
+    'InternetGatewayDevice.WANDevice.*.X_GponInterfaceConfig.RXPower', 
     'InternetGatewayDevice.WANDevice.*.X_FH_GponInterfaceConfig.RXPower', 
     'InternetGatewayDevice.WANDevice.*.X_CT-COM_GponInterfaceConfig.RXPower', 
     'InternetGatewayDevice.WANDevice.*.X_CT-COM_EponInterfaceConfig.RXPower', 
     'InternetGatewayDevice.X_ALU_OntOpticalParam.RXPower', 
     'InternetGatewayDevice.X_Huawei_GPON.RXPower', 
-    'InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RXPower', 
-    'InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.RXPower', 
-    'InternetGatewayDevice.WANDevice.1.X_CU_WANEPONInterfaceConfig.OpticalTransceiver.RXPower' 
+    'InternetGatewayDevice.WANDevice.*.X_CMCC_GponInterfaceConfig.RXPower', 
+    'InternetGatewayDevice.WANDevice.*.X_CMCC_EponInterfaceConfig.RXPower', 
+    'InternetGatewayDevice.WANDevice.*.X_CU_WANEPONInterfaceConfig.OpticalTransceiver.RXPower',
+    'InternetGatewayDevice.WANDevice.*.X_TP_GPONInterfaceConfig.RXPower'
 ];
 
 export const PPPOE_USERNAME_PATHS = [ 
+    'VirtualParameters.pppoeUsername',
+    'VirtualParameters.PPPoEUsername',
+    'VirtualParameters.pppoeUser',
+    'VirtualParameters.username',
     'InternetGatewayDevice.WANDevice.*.WANConnectionDevice.*.WANPPPConnection.*.Username', 
     'Device.PPP.Interface.*.Username' 
 ];
