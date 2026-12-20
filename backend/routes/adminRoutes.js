@@ -2,6 +2,7 @@ import express from 'express';
 import pool from '../db.js';
 import { getSettings, formatRupiah, replacePlaceholders, dbDateToISO, toMySQLDatetime, randomDelay, dateToYMD, parseLocalDateString } from '../utils.js';
 import radiusService from '../radiusService.js';
+import { runDataRetentionCleanup } from '../cronJobs.js';
 import whatsappService from '../whatsappService.js';
 import { sendTestEmail } from '../emailService.js';
 import { getCashSummary } from '../cashMutationService.js';
@@ -2301,6 +2302,152 @@ router.get('/debug/suspension-audit', async (req, res) => {
     } catch (error) {
         console.error('Suspension audit failed:', error);
         res.status(500).json({ message: 'Failed to run suspension audit.', error: error.message });
+    }
+});
+
+// --- Data Retention & Old Data Cleanup ---
+router.get('/database/retention-stats', async (req, res) => {
+    try {
+        const settings = await getSettings();
+        const rPool = await radiusService.getRadiusPool(settings?.radius);
+
+        const safeCount = async (p, sql) => {
+            try {
+                const [[row]] = await p.query(sql);
+                return Number(row?.cnt || 0);
+            } catch {
+                return 0;
+            }
+        };
+
+        const [
+            invoicesTotal,
+            invoicesPaid,
+            invoicesUnpaid,
+            paymentsTotal,
+            whatsappLogsTotal,
+            radacctTotal,
+            radacctActive,
+            radpostauthTotal,
+            [sizeRows],
+        ] = await Promise.all([
+            safeCount(pool, 'SELECT COUNT(*) AS cnt FROM invoices'),
+            safeCount(pool, "SELECT COUNT(*) AS cnt FROM invoices WHERE status = 'Paid'"),
+            safeCount(pool, "SELECT COUNT(*) AS cnt FROM invoices WHERE status IN ('Unpaid', 'Overdue')"),
+            safeCount(pool, 'SELECT COUNT(*) AS cnt FROM payments'),
+            safeCount(pool, 'SELECT COUNT(*) AS cnt FROM whatsapp_logs'),
+            safeCount(rPool, 'SELECT COUNT(*) AS cnt FROM radacct'),
+            safeCount(rPool, 'SELECT COUNT(*) AS cnt FROM radacct WHERE acctstoptime IS NULL'),
+            safeCount(rPool, 'SELECT COUNT(*) AS cnt FROM radpostauth'),
+            pool.query(
+                `SELECT table_name AS tableName,
+                        ROUND((data_length + index_length) / 1024 / 1024, 2) AS sizeMb
+                 FROM information_schema.TABLES
+                 WHERE table_schema = DATABASE()
+                   AND table_name IN ('invoices', 'payments', 'whatsapp_logs', 'radacct', 'radpostauth')`
+            ).catch(() => [[]]),
+        ]);
+
+        const sizeMap = {};
+        for (const r of sizeRows || []) {
+            sizeMap[String(r.tableName || '').toLowerCase()] = Number(r.sizeMb || 0);
+        }
+
+        res.json({
+            success: true,
+            retention: settings.retention,
+            stats: {
+                invoices: { total: invoicesTotal, paid: invoicesPaid, unpaid: invoicesUnpaid, sizeMb: sizeMap.invoices || 0 },
+                payments: { total: paymentsTotal, sizeMb: sizeMap.payments || 0 },
+                radacct: { total: radacctTotal, active: radacctActive, finished: Math.max(0, radacctTotal - radacctActive), sizeMb: sizeMap.radacct || 0 },
+                radpostauth: { total: radpostauthTotal, sizeMb: sizeMap.radpostauth || 0 },
+                whatsappLogs: { total: whatsappLogsTotal, sizeMb: sizeMap.whatsapp_logs || 0 },
+            },
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message || 'Gagal memuat statistik data lama.' });
+    }
+});
+
+router.put('/database/retention-settings', async (req, res) => {
+    try {
+        const current = await getSettings();
+        const incoming = req.body || {};
+        const nextRetention = {
+            autoCleanupEnabled: Boolean(incoming.autoCleanupEnabled),
+            radpostauthDays: Math.max(0, Number(incoming.radpostauthDays || 0)),
+            radacctDays: Math.max(0, Number(incoming.radacctDays || 0)),
+            whatsappLogsDays: Math.max(0, Number(incoming.whatsappLogsDays || 0)),
+            paidInvoicesMonths: Math.max(0, Number(incoming.paidInvoicesMonths || 0)),
+        };
+        const updatedSettings = { ...current, retention: nextRetention };
+        await pool.query(
+            "INSERT INTO settings (settings_key, settings_value) VALUES ('main', ?) ON DUPLICATE KEY UPDATE settings_value = VALUES(settings_value)",
+            [JSON.stringify(updatedSettings)]
+        );
+        res.json({ success: true, retention: nextRetention, message: 'Pengaturan retensi data berhasil disimpan.' });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message || 'Gagal menyimpan pengaturan retensi.' });
+    }
+});
+
+router.post('/database/retention-cleanup', async (req, res) => {
+    try {
+        const { radpostauthDays = 0, radacctDays = 0, whatsappLogsDays = 0, paidInvoicesMonths = 0 } = req.body || {};
+        const result = await runDataRetentionCleanup({
+            radpostauthDays: Math.max(0, Number(radpostauthDays || 0)),
+            radacctDays: Math.max(0, Number(radacctDays || 0)),
+            whatsappLogsDays: Math.max(0, Number(whatsappLogsDays || 0)),
+            paidInvoicesMonths: Math.max(0, Number(paidInvoicesMonths || 0)),
+        });
+        const d = result.deleted || {};
+        res.json({
+            success: true,
+            deleted: d,
+            message: `Pembersihan selesai: ${d.radpostauth || 0} log auth RADIUS, ${d.radacct || 0} sesi radacct lama, ${d.whatsappLogs || 0} log WA, ${d.paidInvoices || 0} invoice Paid lama dihapus.`,
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message || 'Gagal menjalankan pembersihan data lama.' });
+    }
+});
+
+router.get('/database/export-paid-invoices', async (req, res) => {
+    try {
+        const months = Math.max(1, Number(req.query.olderThanMonths || 12) || 12);
+        const [rows] = await pool.query(
+            `SELECT i.id, i.customerId, c.name AS customerName, i.amount, i.status, i.issueDate, i.dueDate, i.billingPeriodStart, i.billingPeriodEnd
+             FROM invoices i
+             LEFT JOIN customers c ON i.customerId = c.id
+             WHERE i.status = 'Paid'
+               AND i.dueDate IS NOT NULL
+               AND i.dueDate < (NOW() - INTERVAL ? MONTH)
+             ORDER BY i.dueDate ASC`,
+            [months]
+        );
+        const escapeCell = (v) => {
+            const s = v === null || v === undefined ? '' : String(v);
+            return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+        };
+        const header = 'id,customerId,customerName,amount,status,issueDate,dueDate,billingPeriodStart,billingPeriodEnd';
+        const csvLines = [header];
+        for (const r of rows || []) {
+            csvLines.push([
+                r.id,
+                r.customerId,
+                r.customerName || '',
+                r.amount,
+                r.status,
+                r.issueDate ? new Date(r.issueDate).toISOString().slice(0, 10) : '',
+                r.dueDate ? new Date(r.dueDate).toISOString().slice(0, 10) : '',
+                r.billingPeriodStart ? new Date(r.billingPeriodStart).toISOString().slice(0, 10) : '',
+                r.billingPeriodEnd ? new Date(r.billingPeriodEnd).toISOString().slice(0, 10) : '',
+            ].map(escapeCell).join(','));
+        }
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="archive-paid-invoices-older-${months}m.csv"`);
+        res.send(`${csvLines.join('\n')}\n`);
+    } catch (error) {
+        res.status(500).json({ message: error.message || 'Gagal mengexport arsip invoice Paid.' });
     }
 });
 

@@ -799,6 +799,92 @@ export const runSoftReminderSync = async () => {
 
 
 /* ==========================================================
+   DATA RETENTION / OLD DATA CLEANUP JOB
+========================================================== */
+
+export const runDataRetentionCleanup = async (override = null) => {
+    const settings = await getSettings();
+    const cfg = override || settings?.retention || {};
+    const isManual = Boolean(override);
+
+    if (!isManual && !cfg.autoCleanupEnabled) {
+        return { skipped: true, deleted: { radpostauth: 0, radacct: 0, whatsappLogs: 0, paidInvoices: 0 } };
+    }
+
+    const radpostauthDays = Math.max(0, Number(cfg.radpostauthDays || 0));
+    const radacctDays = Math.max(0, Number(cfg.radacctDays || 0));
+    const whatsappLogsDays = Math.max(0, Number(cfg.whatsappLogsDays || 0));
+    const paidInvoicesMonths = Math.max(0, Number(cfg.paidInvoicesMonths || 0));
+
+    const deleted = {
+        radpostauth: 0,
+        radacct: 0,
+        whatsappLogs: 0,
+        paidInvoices: 0,
+    };
+
+    try {
+        const rPool = await radiusService.getRadiusPool(settings?.radius);
+        if (radpostauthDays > 0) {
+            const [res] = await rPool.query(
+                'DELETE FROM radpostauth WHERE authdate < (NOW() - INTERVAL ? DAY)',
+                [radpostauthDays]
+            ).catch(() => [{ affectedRows: 0 }]);
+            deleted.radpostauth = Number(res?.affectedRows || 0);
+        }
+        if (radacctDays > 0) {
+            const [res] = await rPool.query(
+                'DELETE FROM radacct WHERE acctstoptime IS NOT NULL AND acctstoptime < (NOW() - INTERVAL ? DAY)',
+                [radacctDays]
+            ).catch(() => [{ affectedRows: 0 }]);
+            deleted.radacct = Number(res?.affectedRows || 0);
+        }
+    } catch (radErr) {
+        console.warn('[Data Retention] RADIUS log cleanup warning:', radErr.message);
+    }
+
+    if (whatsappLogsDays > 0) {
+        try {
+            const [res] = await pool.query(
+                'DELETE FROM whatsapp_logs WHERE sent_at < (NOW() - INTERVAL ? DAY)',
+                [whatsappLogsDays]
+            );
+            deleted.whatsappLogs = Number(res?.affectedRows || 0);
+        } catch {
+            try {
+                const [res] = await pool.query(
+                    'DELETE FROM whatsapp_logs WHERE created_at < (NOW() - INTERVAL ? DAY)',
+                    [whatsappLogsDays]
+                );
+                deleted.whatsappLogs = Number(res?.affectedRows || 0);
+            } catch (_) {}
+        }
+    }
+
+    if (paidInvoicesMonths > 0) {
+        try {
+            const [res] = await pool.query(
+                `DELETE FROM invoices
+                 WHERE status = 'Paid'
+                   AND dueDate IS NOT NULL
+                   AND dueDate < (NOW() - INTERVAL ? MONTH)`,
+                [paidInvoicesMonths]
+            );
+            deleted.paidInvoices = Number(res?.affectedRows || 0);
+        } catch (invErr) {
+            console.warn('[Data Retention] Paid invoices cleanup warning:', invErr.message);
+        }
+    }
+
+    const total = deleted.radpostauth + deleted.radacct + deleted.whatsappLogs + deleted.paidInvoices;
+    if (total > 0 || isManual) {
+        console.log(`[Data Retention] Cleaned: radpostauth=${deleted.radpostauth}, radacct=${deleted.radacct}, whatsapp_logs=${deleted.whatsappLogs}, paid_invoices=${deleted.paidInvoices}`);
+    }
+    return { skipped: false, deleted };
+};
+
+
+/* ==========================================================
    START BACKGROUND SERVICES
 ========================================================== */
 
@@ -863,6 +949,7 @@ export const startBackgroundServices = () => {
     setInterval(runBillingMaintenance, 30 * 60 * 1000); 
     setInterval(() => runSoftReminderSync().catch(() => {}), 30 * 60 * 1000);
     setInterval(runHotspotMaintenance, 60 * 1000); 
+    setInterval(() => runDataRetentionCleanup().catch(() => {}), 24 * 60 * 60 * 1000);
 
     console.log("Background services running.");
 };

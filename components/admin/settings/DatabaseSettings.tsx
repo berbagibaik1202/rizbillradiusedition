@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Card from '../../common/Card';
 import { fetchWithAuth } from '~/components/api';
 
@@ -50,6 +50,23 @@ const DatabaseSettings: React.FC = () => {
     const [isCanceling, setIsCanceling] = useState(false);
     const [feedback, setFeedback] = useState<{ type: 'success' | 'error', message: string } | null>(null);
     const [restoreJob, setRestoreJob] = useState<RestoreJob | null>(null);
+    const [retentionConfig, setRetentionConfig] = useState({
+        autoCleanupEnabled: true,
+        radpostauthDays: 30,
+        radacctDays: 180,
+        whatsappLogsDays: 90,
+        paidInvoicesMonths: 0,
+    });
+    const [retentionStats, setRetentionStats] = useState<{
+        invoices: { total: number; paid: number; unpaid: number; sizeMb: number };
+        payments: { total: number; sizeMb: number };
+        radacct: { total: number; active: number; finished: number; sizeMb: number };
+        radpostauth: { total: number; sizeMb: number };
+        whatsappLogs: { total: number; sizeMb: number };
+    } | null>(null);
+    const [archiveInvoiceMonths, setArchiveInvoiceMonths] = useState(24);
+    const [retentionBusy, setRetentionBusy] = useState<string | null>(null);
+    const [retentionFeedback, setRetentionFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const reloadTimerRef = useRef<number | null>(null);
     const reloadScheduledRef = useRef(false);
@@ -157,9 +174,116 @@ const DatabaseSettings: React.FC = () => {
         }
     };
 
+    const loadRetentionStats = async () => {
+        try {
+            const res = await fetchWithAuth(`${API_URL}/database/retention-stats`);
+            const data = await res.json();
+            if (res.ok && data.success) {
+                if (data.retention) setRetentionConfig(data.retention);
+                if (data.stats) setRetentionStats(data.stats);
+            }
+        } catch {}
+    };
+
     useEffect(() => {
         void loadActiveRestoreJob();
+        void loadRetentionStats();
     }, []);
+
+    const handleSaveRetention = async () => {
+        setRetentionBusy('save');
+        setRetentionFeedback(null);
+        try {
+            const res = await fetchWithAuth(`${API_URL}/database/retention-settings`, {
+                method: 'PUT',
+                body: JSON.stringify(retentionConfig),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.message || 'Gagal menyimpan pengaturan retensi.');
+            setRetentionFeedback({ type: 'success', message: data.message });
+            await loadRetentionStats();
+        } catch (err: any) {
+            setRetentionFeedback({ type: 'error', message: err.message });
+        } finally {
+            setRetentionBusy(null);
+        }
+    };
+
+    const handleRunLogCleanup = async () => {
+        if (!window.confirm('Bersihkan log RADIUS (radpostauth, radacct selesai) dan log WhatsApp yang lebih lama dari batas hari di atas? Data pelanggan & invoice tidak akan tersentuh.')) {
+            return;
+        }
+        setRetentionBusy('logs');
+        setRetentionFeedback(null);
+        try {
+            const res = await fetchWithAuth(`${API_URL}/database/retention-cleanup`, {
+                method: 'POST',
+                body: JSON.stringify({
+                    radpostauthDays: retentionConfig.radpostauthDays,
+                    radacctDays: retentionConfig.radacctDays,
+                    whatsappLogsDays: retentionConfig.whatsappLogsDays,
+                    paidInvoicesMonths: 0,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.message || 'Gagal menjalankan pembersihan log.');
+            setRetentionFeedback({ type: 'success', message: data.message });
+            await loadRetentionStats();
+        } catch (err: any) {
+            setRetentionFeedback({ type: 'error', message: err.message });
+        } finally {
+            setRetentionBusy(null);
+        }
+    };
+
+    const handleExportPaidInvoices = async () => {
+        setRetentionBusy('export-inv');
+        setRetentionFeedback(null);
+        try {
+            const res = await fetchWithAuth(`${API_URL}/database/export-paid-invoices?olderThanMonths=${archiveInvoiceMonths}`);
+            if (!res.ok) throw new Error('Gagal mengexport arsip invoice Paid.');
+            const blob = await res.blob();
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `archive-paid-invoices-older-${archiveInvoiceMonths}m.csv`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            window.URL.revokeObjectURL(url);
+        } catch (err: any) {
+            setRetentionFeedback({ type: 'error', message: err.message });
+        } finally {
+            setRetentionBusy(null);
+        }
+    };
+
+    const handlePrunePaidInvoices = async () => {
+        if (!window.confirm(`HAPUS permanen semua invoice berstatus PAID yang jatuh temponya lebih lama dari ${archiveInvoiceMonths} bulan? Pastikan Anda sudah klik "Export CSV Arsip" terlebih dahulu. Invoice Unpaid/Overdue TIDAK akan dihapus.`)) {
+            return;
+        }
+        setRetentionBusy('prune-inv');
+        setRetentionFeedback(null);
+        try {
+            const res = await fetchWithAuth(`${API_URL}/database/retention-cleanup`, {
+                method: 'POST',
+                body: JSON.stringify({
+                    radpostauthDays: 0,
+                    radacctDays: 0,
+                    whatsappLogsDays: 0,
+                    paidInvoicesMonths: archiveInvoiceMonths,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.message || 'Gagal membersihkan invoice Paid lama.');
+            setRetentionFeedback({ type: 'success', message: data.message });
+            await loadRetentionStats();
+        } catch (err: any) {
+            setRetentionFeedback({ type: 'error', message: err.message });
+        } finally {
+            setRetentionBusy(null);
+        }
+    };
 
     useEffect(() => {
         if (!restoreJob || restoreJob.status !== 'completed' || restoreJob.progress_percent < 100 || reloadScheduledRef.current) {
@@ -348,6 +472,7 @@ const DatabaseSettings: React.FC = () => {
     const canCancelRestore = Boolean(restoreJob && (restoreJob.status === 'queued' || restoreJob.status === 'running'));
 
     return (
+        <>
         <Card title="Database Management">
             <div className="space-y-6">
                 {feedback && (
@@ -463,6 +588,166 @@ const DatabaseSettings: React.FC = () => {
                 </div>
             </div>
         </Card>
+
+        <Card title="Manajemen & Pembersihan Data Lama (Data Retention)" className="mt-6">
+            <div className="space-y-6">
+                {retentionFeedback && (
+                    <div className={`p-3 rounded-md text-sm ${
+                        retentionFeedback.type === 'success'
+                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-200 dark:border-emerald-800'
+                            : 'bg-rose-50 text-rose-800 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-200 dark:border-rose-800'
+                    }`}>
+                        {retentionFeedback.message}
+                    </div>
+                )}
+
+                {/* Table Statistics */}
+                {retentionStats && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                        <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50">
+                            <p className="text-[11px] font-semibold uppercase text-slate-500">Invoices</p>
+                            <p className="text-lg font-bold text-slate-900 dark:text-white mt-0.5">{retentionStats.invoices.total.toLocaleString('id-ID')}</p>
+                            <p className="text-[11px] text-slate-500">Paid: {retentionStats.invoices.paid} • Unpaid: {retentionStats.invoices.unpaid} • {retentionStats.invoices.sizeMb} MB</p>
+                        </div>
+                        <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50">
+                            <p className="text-[11px] font-semibold uppercase text-slate-500">Payments</p>
+                            <p className="text-lg font-bold text-slate-900 dark:text-white mt-0.5">{retentionStats.payments.total.toLocaleString('id-ID')}</p>
+                            <p className="text-[11px] text-slate-500">Ukuran: {retentionStats.payments.sizeMb} MB</p>
+                        </div>
+                        <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50">
+                            <p className="text-[11px] font-semibold uppercase text-slate-500">RADIUS radacct</p>
+                            <p className="text-lg font-bold text-slate-900 dark:text-white mt-0.5">{retentionStats.radacct.total.toLocaleString('id-ID')}</p>
+                            <p className="text-[11px] text-slate-500">Aktif: {retentionStats.radacct.active} • Selesai: {retentionStats.radacct.finished} • {retentionStats.radacct.sizeMb} MB</p>
+                        </div>
+                        <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50">
+                            <p className="text-[11px] font-semibold uppercase text-slate-500">RADIUS Auth Log</p>
+                            <p className="text-lg font-bold text-slate-900 dark:text-white mt-0.5">{retentionStats.radpostauth.total.toLocaleString('id-ID')}</p>
+                            <p className="text-[11px] text-slate-500">radpostauth • {retentionStats.radpostauth.sizeMb} MB</p>
+                        </div>
+                        <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50">
+                            <p className="text-[11px] font-semibold uppercase text-slate-500">WhatsApp Logs</p>
+                            <p className="text-lg font-bold text-slate-900 dark:text-white mt-0.5">{retentionStats.whatsappLogs.total.toLocaleString('id-ID')}</p>
+                            <p className="text-[11px] text-slate-500">Ukuran: {retentionStats.whatsappLogs.sizeMb} MB</p>
+                        </div>
+                    </div>
+                )}
+
+                {/* Auto-Cleanup Policy */}
+                <div className="pt-4 border-t dark:border-gray-700 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                            <h4 className="text-sm font-semibold text-gray-800 dark:text-gray-100">Aturan Pembersihan Otomatis Harian (Log RADIUS &amp; WA)</h4>
+                            <p className="text-xs text-gray-500 dark:text-gray-400">
+                                Isi <code>0</code> untuk menonaktifkan pemangkasan pada tabel tertentu. Sesi PPPoE/Hotspot aktif dan invoice Unpaid tidak pernah dihapus.
+                            </p>
+                        </div>
+                        <label className="inline-flex items-center gap-2 text-sm font-medium text-gray-800 dark:text-gray-200 cursor-pointer">
+                            <input
+                                type="checkbox"
+                                checked={retentionConfig.autoCleanupEnabled}
+                                onChange={(e) => setRetentionConfig((prev) => ({ ...prev, autoCleanupEnabled: e.target.checked }))}
+                                className="h-4 w-4 text-indigo-600 rounded"
+                            />
+                            Auto-Cleanup Harian Aktif
+                        </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        <div>
+                            <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">Simpan Log Auth RADIUS (`radpostauth`) — Hari</label>
+                            <input
+                                type="number"
+                                min={0}
+                                value={retentionConfig.radpostauthDays}
+                                onChange={(e) => setRetentionConfig((prev) => ({ ...prev, radpostauthDays: Math.max(0, Number(e.target.value) || 0) }))}
+                                className="mt-1 w-full px-3 py-2 text-sm border rounded-md bg-white dark:bg-gray-800 dark:border-gray-600 dark:text-white"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">Simpan Riwayat Sesi (`radacct` selesai) — Hari</label>
+                            <input
+                                type="number"
+                                min={0}
+                                value={retentionConfig.radacctDays}
+                                onChange={(e) => setRetentionConfig((prev) => ({ ...prev, radacctDays: Math.max(0, Number(e.target.value) || 0) }))}
+                                className="mt-1 w-full px-3 py-2 text-sm border rounded-md bg-white dark:bg-gray-800 dark:border-gray-600 dark:text-white"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">Simpan Log WhatsApp (`whatsapp_logs`) — Hari</label>
+                            <input
+                                type="number"
+                                min={0}
+                                value={retentionConfig.whatsappLogsDays}
+                                onChange={(e) => setRetentionConfig((prev) => ({ ...prev, whatsappLogsDays: Math.max(0, Number(e.target.value) || 0) }))}
+                                className="mt-1 w-full px-3 py-2 text-sm border rounded-md bg-white dark:bg-gray-800 dark:border-gray-600 dark:text-white"
+                            />
+                        </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                        <button
+                            type="button"
+                            onClick={handleSaveRetention}
+                            disabled={!!retentionBusy}
+                            className="px-4 py-2 text-sm font-semibold rounded-md bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50"
+                        >
+                            {retentionBusy === 'save' ? 'Menyimpan...' : 'Simpan Aturan Retention'}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleRunLogCleanup}
+                            disabled={!!retentionBusy}
+                            className="px-4 py-2 text-sm font-semibold rounded-md bg-amber-500 hover:bg-amber-600 text-white disabled:opacity-50"
+                        >
+                            {retentionBusy === 'logs' ? 'Membersihkan...' : 'Bersihkan Log Lama Sekarang'}
+                        </button>
+                    </div>
+                </div>
+
+                {/* Paid Invoices Archive & Prune */}
+                <div className="pt-4 border-t dark:border-gray-700 space-y-3">
+                    <div>
+                        <h4 className="text-sm font-semibold text-gray-800 dark:text-gray-100">Arsip &amp; Pembersihan Invoice Lunas (Paid) Lama</h4>
+                        <p className="text-xs text-gray-500 dark:text-gray-400">
+                            Export dulu ke CSV sebagai arsip pembukuan sebelum menghapus invoice <strong>Paid</strong> yang sudah sangat lama. Invoice <strong>Unpaid / Overdue</strong> tidak pernah terhapus.
+                        </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                        <div className="flex items-center gap-2 text-sm">
+                            <span className="text-gray-600 dark:text-gray-300">Lebih lama dari:</span>
+                            <select
+                                value={archiveInvoiceMonths}
+                                onChange={(e) => setArchiveInvoiceMonths(Number(e.target.value))}
+                                className="px-3 py-1.5 border rounded-md bg-white dark:bg-gray-800 dark:border-gray-600 dark:text-white text-sm"
+                            >
+                                <option value={6}>6 Bulan</option>
+                                <option value={12}>12 Bulan (1 Tahun)</option>
+                                <option value={24}>24 Bulan (2 Tahun)</option>
+                                <option value={36}>36 Bulan (3 Tahun)</option>
+                            </select>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={handleExportPaidInvoices}
+                            disabled={!!retentionBusy}
+                            className="px-3.5 py-2 text-xs font-semibold rounded-md bg-teal-600 hover:bg-teal-700 text-white disabled:opacity-50"
+                        >
+                            {retentionBusy === 'export-inv' ? 'Mengexport...' : 'Export CSV Arsip Invoice Paid'}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handlePrunePaidInvoices}
+                            disabled={!!retentionBusy}
+                            className="px-3.5 py-2 text-xs font-semibold rounded-md bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50"
+                        >
+                            {retentionBusy === 'prune-inv' ? 'Menghapus...' : `Hapus Invoice Paid > ${archiveInvoiceMonths} Bulan`}
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </Card>
+    </>
     );
 };
 

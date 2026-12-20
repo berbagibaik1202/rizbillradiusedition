@@ -28,6 +28,13 @@ export const defaultSettings = {
         softReminderTitle: 'Pengingat Jatuh Tempo Tagihan',
         softReminderMessage: 'Tagihan internet Anda akan segera jatuh tempo. Silakan lakukan pembayaran sebelum tanggal jatuh tempo agar layanan tetap aktif tanpa gangguan.',
     },
+    retention: {
+        autoCleanupEnabled: true,
+        radpostauthDays: 30,
+        radacctDays: 180,
+        whatsappLogsDays: 90,
+        paidInvoicesMonths: 0,
+    },
     vpn: {
         serverAddress: '',
         defaultProtocol: 'wireguard',
@@ -310,6 +317,13 @@ const normalizeSettings = (dbSettings = {}) => {
         whatsapp: normalizedWhatsapp,
         email: normalizedEmail,
         acs: deepMerge(defaultSettings.acs, dbSettings.acs || {}),
+        retention: {
+            autoCleanupEnabled: Boolean(dbSettings.retention?.autoCleanupEnabled ?? defaultSettings.retention.autoCleanupEnabled),
+            radpostauthDays: Math.max(0, Number(dbSettings.retention?.radpostauthDays ?? defaultSettings.retention.radpostauthDays) || 0),
+            radacctDays: Math.max(0, Number(dbSettings.retention?.radacctDays ?? defaultSettings.retention.radacctDays) || 0),
+            whatsappLogsDays: Math.max(0, Number(dbSettings.retention?.whatsappLogsDays ?? defaultSettings.retention.whatsappLogsDays) || 0),
+            paidInvoicesMonths: Math.max(0, Number(dbSettings.retention?.paidInvoicesMonths ?? defaultSettings.retention.paidInvoicesMonths) || 0),
+        },
     };
 };
 
