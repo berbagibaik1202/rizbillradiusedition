@@ -193,3 +193,17 @@ test('expandIpv4Range generates valid IPv4 ranges and rejects invalid or oversiz
     assert.throws(() => radiusService.expandIpv4Range('999.1.1.1', '10.50.0.2'));
     assert.throws(() => radiusService.expandIpv4Range('10.0.0.1', '10.0.20.254', 100));
 });
+
+test('generateMikrotikRadiusScriptsBundle supports full URL isolir redirect via Web Proxy', () => {
+    const bundle = radiusService.generateMikrotikRadiusScriptsBundle({
+        radiusServerIp: '10.100.0.1',
+        radiusSecret: 'sec123',
+        isolirRedirectHost: 'https://rizki-tech.com/isolir/',
+    });
+    assert.ok(bundle.ros7.includes('/ip proxy set enabled=yes port=8080'));
+    assert.ok(bundle.ros7.includes('dst-host=rizki-tech.com action=allow'));
+    assert.ok(bundle.ros7.includes('redirect-to="https://rizki-tech.com/isolir/"'));
+    assert.ok(bundle.ros7.includes('dst-address=[:resolve "rizki-tech.com"]'));
+    assert.ok(!bundle.ros7.includes('[:resolve "https://'));
+    assert.ok(bundle.ros6.includes('redirect-to="rizki-tech.com/isolir/"'));
+});

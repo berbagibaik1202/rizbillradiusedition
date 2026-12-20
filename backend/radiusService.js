@@ -1250,10 +1250,49 @@ export const generateMikrotikRadiusScript = ({
         ? cleanRadiusHost
         : `[:resolve "${cleanRadiusHost}"]`;
 
-    const cleanIsolirHost = String(isolirRedirectHost || cleanRadiusHost).trim();
-    const isolirAddrExpr = isIpv4(cleanIsolirHost) || cleanIsolirHost.startsWith('<')
-        ? cleanIsolirHost
-        : `[:resolve "${cleanIsolirHost}"]`;
+    const rawIsolirTarget = String(isolirRedirectHost || cleanRadiusHost).trim();
+    const isFullUrl = /^https?:\/\//i.test(rawIsolirTarget) || (rawIsolirTarget.includes('/') && !rawIsolirTarget.startsWith('<'));
+
+    let isolirHostOnly = rawIsolirTarget;
+    let isolirUrlV7 = rawIsolirTarget;
+    let isolirUrlV6 = rawIsolirTarget;
+
+    if (isFullUrl) {
+        try {
+            const parsed = new URL(/^https?:\/\//i.test(rawIsolirTarget) ? rawIsolirTarget : `http://${rawIsolirTarget}`);
+            isolirHostOnly = parsed.hostname;
+            isolirUrlV7 = parsed.toString();
+            // RouterOS v6 proxy redirect-to automatically prepends http:// if scheme is omitted; strip scheme for v6 compatibility
+            isolirUrlV6 = `${parsed.host}${parsed.pathname}${parsed.search}`;
+        } catch {
+            isolirHostOnly = rawIsolirTarget.replace(/^https?:\/\//i, '').split('/')[0];
+            isolirUrlV6 = rawIsolirTarget.replace(/^https?:\/\//i, '');
+            isolirUrlV7 = rawIsolirTarget;
+        }
+    }
+
+    const isolirAddrExpr = isIpv4(isolirHostOnly) || isolirHostOnly.startsWith('<')
+        ? isolirHostOnly
+        : `[:resolve "${isolirHostOnly}"]`;
+
+    const buildIsolirFirewallBlock = (versionLabel) => {
+        if (isFullUrl) {
+            const redirectTarget = isV6 ? isolirUrlV6 : isolirUrlV7;
+            return `# 6. Web Proxy & Firewall Redirect Halaman Isolir (${versionLabel} — URL Redirect)
+/ip proxy set enabled=yes port=8080
+/ip proxy access add dst-host=${isolirHostOnly} action=allow comment="ALLOW-ISOLIR-HOST"
+/ip proxy access add action=deny redirect-to="${redirectTarget}" comment="REDIRECT-ISOLIR-URL"
+/ip firewall nat add chain=dstnat protocol=tcp dst-port=80 src-address-list=${isolirAddressList} action=redirect to-ports=8080 comment="REDIRECT-ISOLIR-HTTP"
+/ip firewall filter add chain=forward src-address-list=${isolirAddressList} dst-address=${isolirAddrExpr} action=accept comment="ALLOW-ISOLIR-PAGE"
+/ip firewall filter add chain=forward src-address-list=${isolirAddressList} protocol=udp dst-port=53 action=accept comment="ALLOW-ISOLIR-DNS"
+/ip firewall filter add chain=forward src-address-list=${isolirAddressList} action=drop comment="DROP-ISOLIR-INTERNET"`;
+        }
+        return `# 6. Firewall NAT & Filter Halaman Isolir (${versionLabel})
+/ip firewall nat add chain=dstnat protocol=tcp dst-port=80 src-address-list=${isolirAddressList} action=dst-nat to-addresses=${isolirAddrExpr} to-ports=80 comment="REDIRECT-ISOLIR-HTTP"
+/ip firewall filter add chain=forward src-address-list=${isolirAddressList} dst-address=${isolirAddrExpr} action=accept comment="ALLOW-ISOLIR-PAGE"
+/ip firewall filter add chain=forward src-address-list=${isolirAddressList} protocol=udp dst-port=53 action=accept comment="ALLOW-ISOLIR-DNS"
+/ip firewall filter add chain=forward src-address-list=${isolirAddressList} action=drop comment="DROP-ISOLIR-INTERNET"`;
+    };
 
     if (isV6) {
         return `# ============================================================
@@ -1267,8 +1306,8 @@ export const generateMikrotikRadiusScript = ({
 # 2. Aktifkan CoA / Disconnect (Port UDP ${resolvedCoaPort})
 /radius incoming set accept=yes port=${resolvedCoaPort}
 
-# 3. Aktifkan RADIUS pada PPPoE Server
-/ppp aaa set use-radius=yes accounting=yes interim-update=5m
+# 3. Aktifkan RADIUS pada PPPoE Server (interim-update 1m agar traffic cepat update)
+/ppp aaa set use-radius=yes accounting=yes interim-update=1m
 
 # 4. Aktifkan RADIUS pada Hotspot Server Profile (sesuaikan nama profile jika bukan default)
 /ip hotspot profile set [find default=yes] use-radius=yes
@@ -1277,11 +1316,7 @@ export const generateMikrotikRadiusScript = ({
 /ip pool add name=${isolirPoolName} ranges=10.250.0.2-10.250.0.254
 /ppp profile add name=${isolirProfileName} local-address=10.250.0.1 remote-address=${isolirPoolName} address-list=${isolirAddressList} rate-limit=${isolirRateLimit}
 
-# 6. Firewall NAT & Filter Halaman Isolir (RouterOS v6)
-/ip firewall nat add chain=dstnat protocol=tcp dst-port=80 src-address-list=${isolirAddressList} action=dst-nat to-addresses=${isolirAddrExpr} to-ports=80 comment="REDIRECT-ISOLIR-HTTP"
-/ip firewall filter add chain=forward src-address-list=${isolirAddressList} dst-address=${isolirAddrExpr} action=accept comment="ALLOW-ISOLIR-PAGE"
-/ip firewall filter add chain=forward src-address-list=${isolirAddressList} protocol=udp dst-port=53 action=accept comment="ALLOW-ISOLIR-DNS"
-/ip firewall filter add chain=forward src-address-list=${isolirAddressList} action=drop comment="DROP-ISOLIR-INTERNET"
+${buildIsolirFirewallBlock('RouterOS v6')}
 `;
     }
 
@@ -1296,8 +1331,8 @@ export const generateMikrotikRadiusScript = ({
 # 2. Aktifkan CoA / Disconnect (Port UDP ${resolvedCoaPort})
 /radius incoming set accept=yes port=${resolvedCoaPort}
 
-# 3. Aktifkan RADIUS pada PPPoE Server
-/ppp aaa set use-radius=yes accounting=yes interim-update=5m
+# 3. Aktifkan RADIUS pada PPPoE Server (interim-update 1m agar traffic cepat update)
+/ppp aaa set use-radius=yes accounting=yes interim-update=1m
 
 # 4. Aktifkan RADIUS pada Hotspot Server Profile (sesuaikan nama profile jika bukan default)
 /ip hotspot profile set [find default=yes] use-radius=yes
@@ -1306,11 +1341,7 @@ export const generateMikrotikRadiusScript = ({
 /ip pool add name=${isolirPoolName} ranges=10.250.0.2-10.250.0.254
 /ppp profile add name=${isolirProfileName} local-address=10.250.0.1 remote-address=${isolirPoolName} address-list=${isolirAddressList} rate-limit=${isolirRateLimit}
 
-# 6. Firewall NAT & Filter Halaman Isolir (RouterOS v7)
-/ip firewall nat add chain=dstnat protocol=tcp dst-port=80 src-address-list=${isolirAddressList} action=dst-nat to-addresses=${isolirAddrExpr} to-ports=80 comment="REDIRECT-ISOLIR-HTTP"
-/ip firewall filter add chain=forward src-address-list=${isolirAddressList} dst-address=${isolirAddrExpr} action=accept comment="ALLOW-ISOLIR-PAGE"
-/ip firewall filter add chain=forward src-address-list=${isolirAddressList} protocol=udp dst-port=53 action=accept comment="ALLOW-ISOLIR-DNS"
-/ip firewall filter add chain=forward src-address-list=${isolirAddressList} action=drop comment="DROP-ISOLIR-INTERNET"
+${buildIsolirFirewallBlock('RouterOS v7')}
 `;
 };
 

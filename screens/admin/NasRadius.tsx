@@ -222,6 +222,16 @@ const NasRadius: React.FC = () => {
         } catch {}
     };
 
+    useEffect(() => {
+        if (activeSection !== 'sessions') return;
+        const interval = setInterval(() => {
+            if (!document.hidden) {
+                void loadSessions(sessionNasFilter);
+            }
+        }, 10000);
+        return () => clearInterval(interval);
+    }, [activeSection, sessionNasFilter]);
+
     const updateRadiusField = <K extends keyof RadiusSettingsConfig>(key: K, value: RadiusSettingsConfig[K]) => {
         setRadiusSettings((prev) => ({ ...prev, [key]: value }));
     };
