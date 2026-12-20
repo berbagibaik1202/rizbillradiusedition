@@ -16,19 +16,27 @@ interface ProfileFormModalProps {
 }
 
 const ProfileFormModal: React.FC<ProfileFormModalProps> = ({ isOpen, onClose, onSave, profile, isSaving }) => {
-    const [formData, setFormData] = useState({ name: '', localAddress: '', remoteAddressPool: '', rateLimit: '' });
+    const isEditing = Boolean(profile?.id);
+    const [formData, setFormData] = useState({
+        name: '',
+        mikrotikGroup: '',
+        localAddress: '',
+        remoteAddressPool: '',
+        rateLimit: '',
+    });
 
     useEffect(() => {
         if (isOpen) {
-            if (profile) {
+            if (profile && profile.id) {
                 setFormData({
-                    name: profile.name,
-                    localAddress: profile.localAddress,
-                    remoteAddressPool: profile.remoteAddressPool,
-                    rateLimit: profile.rateLimit,
+                    name: profile.name || '',
+                    mikrotikGroup: profile.mikrotikGroup || '',
+                    localAddress: profile.localAddress || '',
+                    remoteAddressPool: profile.remoteAddressPool || '',
+                    rateLimit: profile.rateLimit || '',
                 });
             } else {
-                setFormData({ name: '', localAddress: '', remoteAddressPool: '', rateLimit: '' });
+                setFormData({ name: '', mikrotikGroup: '', localAddress: '', remoteAddressPool: '', rateLimit: '' });
             }
         }
     }, [profile, isOpen]);
@@ -56,48 +64,66 @@ const ProfileFormModal: React.FC<ProfileFormModalProps> = ({ isOpen, onClose, on
                 <div className="relative bg-white dark:bg-[#111827] border border-slate-200/80 dark:border-slate-800 rounded-xl shadow-saas-md p-6 z-40 w-full max-w-lg">
                     <div className="mb-4 pb-3 border-b border-slate-200/80 dark:border-slate-800">
                         <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-                            {profile ? 'Edit PPPoE Profile (RADIUS)' : 'Tambah PPPoE Profile (RADIUS)'}
+                            {isEditing ? 'Edit PPPoE Profile (RADIUS)' : 'Tambah PPPoE Profile (RADIUS)'}
                         </h2>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                            Atribut grup ini dikirim FreeRADIUS (`radgroupreply`) ke router MikroTik saat user PPPoE login.
+                            Atribut grup ini dikirim FreeRADIUS (<code className="font-mono">radgroupreply</code>) ke router MikroTik saat user PPPoE login.
                         </p>
                     </div>
                     <form onSubmit={handleSubmit} className="space-y-4">
                         <div>
                             <label htmlFor="pppoe-profile-name" className={labelClasses}>
-                                Nama Profile / Mikrotik-Group <span className="text-rose-500">*</span>
+                                Nama Profile (RADIUS / Billing) <span className="text-rose-500">*</span>
                             </label>
                             <input
                                 id="pppoe-profile-name"
                                 type="text"
                                 name="name"
-                                placeholder="contoh: GOLD atau 10Mbps"
+                                placeholder="contoh: Paket-20Mbps atau GOLD"
                                 value={formData.name}
                                 onChange={handleInputChange}
                                 className={inputClasses}
                                 required
-                                disabled={!!profile}
+                                disabled={isEditing}
                             />
                             <p className={hintClasses}>
-                                Samakan persis (huruf besar/kecil) dengan nama <code className="font-mono">/ppp profile</code> di MikroTik jika ingin memakai IP Pool bawaan profile MikroTik.
+                                Nama profile di aplikasi billing &amp; <code className="font-mono">groupname</code> di FreeRADIUS (dipilih pada PPPoE User / Paket).
+                            </p>
+                        </div>
+
+                        <div>
+                            <label htmlFor="pppoe-profile-mikrotik-group" className={labelClasses}>
+                                Group PPPoE Profile MikroTik (<code className="font-mono">Mikrotik-Group</code> — Opsional)
+                            </label>
+                            <input
+                                id="pppoe-profile-mikrotik-group"
+                                type="text"
+                                name="mikrotikGroup"
+                                placeholder="contoh: GOLD atau default (persis nama /ppp profile di MikroTik)"
+                                value={formData.mikrotikGroup}
+                                onChange={handleInputChange}
+                                className={`${inputClasses} font-mono`}
+                            />
+                            <p className={hintClasses}>
+                                Samakan persis (huruf besar/kecil) dengan nama <code className="font-mono">/ppp profile</code> di MikroTik. Jika diisi, IP Pool &amp; Rate Limit dapat langsung mengikuti <code className="font-mono">/ppp profile</code> MikroTik.
                             </p>
                         </div>
 
                         <div>
                             <label htmlFor="pppoe-profile-ratelimit" className={labelClasses}>
-                                Rate Limit (<code className="font-mono">Mikrotik-Rate-Limit</code>)
+                                Rate Limit (<code className="font-mono">Mikrotik-Rate-Limit</code> — Opsional)
                             </label>
                             <input
                                 id="pppoe-profile-ratelimit"
                                 type="text"
                                 name="rateLimit"
-                                placeholder="contoh: 10M/10M atau 5M/20M"
+                                placeholder={formData.mikrotikGroup ? 'Kosongkan untuk pakai rate limit dari Group MikroTik' : 'contoh: 10M/10M atau 5M/20M'}
                                 value={formData.rateLimit}
                                 onChange={handleInputChange}
                                 className={`${inputClasses} font-mono`}
                             />
                             <p className={hintClasses}>
-                                Format RouterOS <code className="font-mono">Upload/Download</code>. Kosongkan jika limit kecepatan mengikuti profile di MikroTik.
+                                Format RouterOS <code className="font-mono">Upload/Download</code>. <strong>Boleh dikosongkan</strong> jika sudah menggunakan Group PPPoE Profile MikroTik agar kecepatan mengikuti profile di MikroTik.
                             </p>
                         </div>
 
@@ -109,7 +135,7 @@ const ProfileFormModal: React.FC<ProfileFormModalProps> = ({ isOpen, onClose, on
                                 id="pppoe-profile-pool"
                                 type="text"
                                 name="remoteAddressPool"
-                                placeholder="kosongkan jika pakai pool bawaan /ppp profile MikroTik"
+                                placeholder="Kosongkan jika pakai pool bawaan /ppp profile MikroTik"
                                 value={formData.remoteAddressPool}
                                 onChange={handleInputChange}
                                 className={`${inputClasses} font-mono`}
@@ -285,9 +311,10 @@ const PppoeProfiles: React.FC = () => {
                     <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
                         <thead className="bg-gray-50 dark:bg-gray-700/50">
                             <tr>
-                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Name</th>
+                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Nama Profile</th>
+                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">MikroTik Group</th>
                                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Rate Limit</th>
-                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Remote Address Pool</th>
+                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">IP Pool (Framed-Pool)</th>
                                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Users</th>
                                 <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Actions</th>
                             </tr>
@@ -296,8 +323,21 @@ const PppoeProfiles: React.FC = () => {
                             {profilesWithCounts.map(profile => (
                                 <tr key={profile.id}>
                                     <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-gray-100">{profile.name}</td>
-                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">{profile.rateLimit || '-'}</td>
-                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">{profile.remoteAddressPool || '-'}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm font-mono text-indigo-600 dark:text-indigo-400">
+                                        {profile.mikrotikGroup || <span className="text-gray-400 font-sans">-</span>}
+                                    </td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
+                                        {profile.rateLimit ? (
+                                            <span className="font-mono">{profile.rateLimit}</span>
+                                        ) : profile.mikrotikGroup ? (
+                                            <span className="text-xs italic text-slate-400">Ikuti Group MikroTik</span>
+                                        ) : (
+                                            '-'
+                                        )}
+                                    </td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm font-mono text-gray-500 dark:text-gray-400">
+                                        {profile.remoteAddressPool || (profile.mikrotikGroup ? <span className="text-xs italic font-sans text-slate-400">Ikuti Group MikroTik</span> : '-')}
+                                    </td>
                                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">{profile.userCount}</td>
                                     <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
                                         <button onClick={() => setEditingProfile(profile)} className="text-blue-600 dark:text-blue-400 hover:underline">Edit</button>

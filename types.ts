@@ -398,6 +398,7 @@ export interface PppoeUser {
 export interface PppoeProfile {
     id: string;
     name: string;
+    mikrotikGroup?: string;
     localAddress: string;
     remoteAddressPool: string;
     rateLimit: string;

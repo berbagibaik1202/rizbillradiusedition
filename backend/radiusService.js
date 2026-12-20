@@ -871,7 +871,7 @@ export const listRadiusProfiles = async (radiusSettingsOverride = null) => {
                 remoteAddress: '',
                 remoteAddressPool: '',
                 addressList: '',
-                mikrotikGroup: groupname,
+                mikrotikGroup: '',
             });
         }
         const profile = map.get(groupname);
@@ -881,7 +881,7 @@ export const listRadiusProfiles = async (radiusSettingsOverride = null) => {
             profile.remoteAddressPool = row.value || '';
         } else if (row.attribute === 'Mikrotik-Address-List') profile.addressList = row.value || '';
         else if (row.attribute === 'Framed-IP-Address') profile.localAddress = row.value || '';
-        else if (row.attribute === 'Mikrotik-Group') profile.mikrotikGroup = row.value || groupname;
+        else if (row.attribute === 'Mikrotik-Group') profile.mikrotikGroup = row.value || '';
     }
     return Array.from(map.values());
 };
@@ -899,7 +899,9 @@ export const upsertRadiusProfile = async ({
     if (!groupname) throw new Error('Nama profile RADIUS wajib diisi.');
 
     const resolvedPool = String(remoteAddressPool || remoteAddress || '').trim();
-    const resolvedGroup = String(mikrotikGroup || groupname).trim();
+    const resolvedGroup = String(mikrotikGroup || '').trim();
+    const resolvedRateLimit = String(rateLimit || '').trim();
+    const resolvedAddressList = String(addressList || '').trim();
 
     const rPool = await getRadiusPool(radiusSettingsOverride);
     await rPool.query('DELETE FROM radgroupreply WHERE groupname = ?', [groupname]);
@@ -908,14 +910,18 @@ export const upsertRadiusProfile = async ({
     if (resolvedGroup) {
         attrs.push({ attribute: 'Mikrotik-Group', op: ':=', value: resolvedGroup });
     }
-    if (String(rateLimit || '').trim()) {
-        attrs.push({ attribute: 'Mikrotik-Rate-Limit', op: ':=', value: String(rateLimit).trim() });
+    if (resolvedRateLimit) {
+        attrs.push({ attribute: 'Mikrotik-Rate-Limit', op: ':=', value: resolvedRateLimit });
     }
     if (resolvedPool) {
         attrs.push({ attribute: 'Framed-Pool', op: ':=', value: resolvedPool });
     }
-    if (String(addressList || '').trim()) {
-        attrs.push({ attribute: 'Mikrotik-Address-List', op: ':=', value: String(addressList).trim() });
+    if (resolvedAddressList) {
+        attrs.push({ attribute: 'Mikrotik-Address-List', op: ':=', value: resolvedAddressList });
+    }
+    // Ensure at least one attribute exists in radgroupreply so the profile remains visible
+    if (attrs.length === 0) {
+        attrs.push({ attribute: 'Mikrotik-Group', op: ':=', value: groupname });
     }
     // Note: Do NOT write Framed-IP-Address into radgroupreply (it assigns a single static client IP to all users in the group,
     // overriding Framed-Pool and causing immediate PPP disconnects). Local Address is configured on MikroTik's /ppp profile.
@@ -930,12 +936,12 @@ export const upsertRadiusProfile = async ({
     return {
         id: groupname,
         name: groupname,
-        rateLimit: String(rateLimit || '').trim(),
+        rateLimit: resolvedRateLimit,
         localAddress: String(localAddress || '').trim(),
         remoteAddress: resolvedPool,
         remoteAddressPool: resolvedPool,
-        addressList: String(addressList || '').trim(),
-        mikrotikGroup: resolvedGroup,
+        addressList: resolvedAddressList,
+        mikrotikGroup: resolvedGroup || (attrs.length === 1 && attrs[0].attribute === 'Mikrotik-Group' ? groupname : ''),
     };
 };
 
