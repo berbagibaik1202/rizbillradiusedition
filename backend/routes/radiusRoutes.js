@@ -129,7 +129,7 @@ router.post('/sync-all', async (req, res) => {
 
         const [customers] = await pool.query(`
             SELECT c.id, c.status, c.pppoeUsername, p.name AS packageName, p.pppoeProfile,
-                   pu.password AS pppoePassword, pu.remoteAddress AS framedIp
+                   pu.password AS pppoePassword
             FROM customers c
             LEFT JOIN packages p ON c.packageId = p.id
             LEFT JOIN pppoe_users pu ON pu.name = c.pppoeUsername
@@ -138,7 +138,9 @@ router.post('/sync-all', async (req, res) => {
 
         let syncedCustomers = 0;
         for (const cust of customers) {
-            const isSuspended = String(cust.status || '').trim().toLowerCase() === 'suspended';
+            const statusLower = String(cust.status || '').trim().toLowerCase();
+            const isSuspended = statusLower === 'suspended';
+            const isInactive = statusLower === 'inactive';
             const groupname = isSuspended
                 ? cfg.isolirGroupName
                 : String(cust.pppoeProfile || cust.packageName || '').trim();
@@ -147,8 +149,13 @@ router.post('/sync-all', async (req, res) => {
                 username: cust.pppoeUsername,
                 password: cust.pppoePassword || null,
                 groupname: groupname || null,
-                framedIp: cust.framedIp || null,
             }, cfg);
+
+            if (isInactive) {
+                await radiusService.disableRadiusUser(cust.pppoeUsername, cfg);
+            } else {
+                await radiusService.enableRadiusUser(cust.pppoeUsername, cfg);
+            }
             syncedCustomers += 1;
         }
 
