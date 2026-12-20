@@ -137,6 +137,7 @@ router.post('/sync-all', async (req, res) => {
         `);
 
         let syncedCustomers = 0;
+        const syncedUsernames = new Set();
         for (const cust of customers) {
             const statusLower = String(cust.status || '').trim().toLowerCase();
             const isSuspended = statusLower === 'suspended';
@@ -156,14 +157,38 @@ router.post('/sync-all', async (req, res) => {
             } else {
                 await radiusService.enableRadiusUser(cust.pppoeUsername, cfg);
             }
+            syncedUsernames.add(String(cust.pppoeUsername).trim().toLowerCase());
             syncedCustomers += 1;
         }
 
+        // Also sync standalone users in pppoe_users that are not yet linked to a customer
+        const [standaloneUsers] = await pool.query(
+            "SELECT name, password, profile, disabled FROM pppoe_users WHERE name IS NOT NULL AND TRIM(name) <> ''"
+        );
+        let syncedStandalone = 0;
+        for (const u of standaloneUsers) {
+            const cleanName = String(u.name || '').trim();
+            if (!cleanName || syncedUsernames.has(cleanName.toLowerCase())) continue;
+            await radiusService.syncPppoeUserToRadius({
+                username: cleanName,
+                password: u.password || null,
+                groupname: String(u.profile || '').trim() || null,
+            }, cfg);
+            if (u.disabled === 1 || u.disabled === true) {
+                await radiusService.disableRadiusUser(cleanName, cfg);
+            } else {
+                await radiusService.enableRadiusUser(cleanName, cfg);
+            }
+            syncedStandalone += 1;
+        }
+
+        const totalSyncedUsers = syncedCustomers + syncedStandalone;
         res.json({
             success: true,
             syncedPackages,
             syncedCustomers,
-            message: `Sinkronisasi RADIUS selesai: ${syncedPackages} paket & ${syncedCustomers} pelanggan PPPoE berhasil disinkronkan.`,
+            syncedStandalone,
+            message: `Sinkronisasi RADIUS selesai: ${syncedPackages} paket & ${totalSyncedUsers} user PPPoE (${syncedCustomers} pelanggan + ${syncedStandalone} user PPPoE) berhasil disinkronkan.`,
         });
     } catch (error) {
         console.error('[RADIUS API] Sync-all failed:', error);
