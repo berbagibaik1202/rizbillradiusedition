@@ -114,6 +114,7 @@ const NasRadius: React.FC = () => {
 
     // NAS list & form
     const [nasList, setNasList] = useState<NasItem[]>([]);
+    const [showAddNasForm, setShowAddNasForm] = useState(false);
     const [radiusServerIpHint, setRadiusServerIpHint] = useState('');
     const [nasForm, setNasForm] = useState({
         nasname: '',
@@ -412,6 +413,7 @@ const NasRadius: React.FC = () => {
                 description: 'MikroTik Router',
             });
             setSelectedVpnId('');
+            setShowAddNasForm(false);
             await loadNasList();
         } catch (err: any) {
             setStatusMessage({ type: 'error', text: err.message });
@@ -623,6 +625,29 @@ const NasRadius: React.FC = () => {
             {/* TAB 1: DAFTAR NAS & GENERATOR SCRIPT ROS 6 / ROS 7 */}
             {activeSection === 'nas' && (
                 <div className="space-y-6">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                            <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                                Daftar Router NAS MikroTik
+                            </h3>
+                            <p className="text-xs text-gray-500 dark:text-gray-400">
+                                Klik tombol Tambah NAS untuk mendaftarkan router baru sekaligus generate script ROS v6 &amp; v7.
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setShowAddNasForm((prev) => !prev)}
+                            className={`px-4 py-2 rounded-md text-sm font-semibold shadow-sm transition-colors ${
+                                showAddNasForm
+                                    ? 'bg-gray-200 hover:bg-gray-300 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-100'
+                                    : 'bg-blue-600 hover:bg-blue-700 text-white'
+                            }`}
+                        >
+                            {showAddNasForm ? 'Tutup Form Tambah NAS' : '+ Tambah Router NAS'}
+                        </button>
+                    </div>
+
+                    {showAddNasForm && (
                     <Card title="Tambah Router NAS MikroTik (Otomatis Generate Script ROS v6 & v7)">
                         <form onSubmit={handleAddNas} className="space-y-4">
                             {vpnAccounts.length > 0 && (
@@ -745,12 +770,20 @@ const NasRadius: React.FC = () => {
                                 >
                                     {isBusy === 'nas' ? 'Menyimpan...' : 'Simpan NAS & Generate Script ROS 6 / 7'}
                                 </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowAddNasForm(false)}
+                                    className="px-4 py-2 bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-100 rounded-md text-sm font-semibold"
+                                >
+                                    Batal
+                                </button>
                                 <span className="text-xs text-gray-500">
                                     Setelah disimpan, script copy-paste MikroTik RouterOS v6 &amp; v7 akan langsung muncul di bawah.
                                 </span>
                             </div>
                         </form>
                     </Card>
+                    )}
 
                     {/* Script Integrasi MikroTik ROS 6 & ROS 7 */}
                     {scriptBundle && (
