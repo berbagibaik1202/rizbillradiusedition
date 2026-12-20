@@ -21,6 +21,16 @@ export const defaultSettings = {
         isolirRedirectUrl: '',
         defaultCoaPort: 3799,
     },
+    vpn: {
+        serverAddress: '',
+        defaultProtocol: 'wireguard',
+        wireguardPort: 51820,
+        wireguardPublicKey: '',
+        wireguardSubnet: '10.100.0.0/24',
+        wireguardGatewayIp: '10.100.0.1',
+        l2tpIpsecSecret: '',
+        openvpnPort: 1194,
+    },
     tripay: {
         apiKey: '',
         privateKey: '',
@@ -268,7 +278,11 @@ const normalizeSettings = (dbSettings = {}) => {
     };
 
     return {
-        mikrotik: deepMerge(defaultSettings.mikrotik, dbSettings.mikrotik || {}),
+        radius: {
+            ...deepMerge(defaultSettings.radius, dbSettings.radius || {}),
+            mode: 'radius',
+        },
+        vpn: deepMerge(defaultSettings.vpn, dbSettings.vpn || {}),
         tripay: normalizedTripay,
         digiflazz: deepMerge(defaultSettings.digiflazz, dbSettings.digiflazz || {}),
         gemini: deepMerge(defaultSettings.gemini, dbSettings.gemini || {}),
