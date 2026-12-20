@@ -532,8 +532,13 @@ const Settings: React.FC = () => {
 
     const TabButton: React.FC<{ tab: SettingsTab, label: string }> = ({ tab, label }) => (
         <button
+            type="button"
             onClick={() => setActiveTab(tab)}
-            className={`px-4 py-2 text-sm font-medium rounded-md ${activeTab === tab ? 'bg-blue-600 text-white shadow' : 'text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700'}`}
+            className={`px-3 py-1.5 text-xs sm:text-sm font-medium rounded-lg transition-colors ${
+                activeTab === tab
+                    ? 'bg-indigo-600 text-white shadow-saas-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
         >
             {label}
         </button>
@@ -541,19 +546,38 @@ const Settings: React.FC = () => {
 
     return (
         <div className="space-y-4">
-            <div className="sticky top-0 z-10 -mt-2 md:-mt-6 lg:-mt-2 -mx-2 md:-mx-6 lg:-mx-0 px-4 md:px-2 lg:px-4 pt-4 md:pt-6 lg:pt-4 pb-2 flex flex-wrap gap-2 bg-white dark:bg-gray-800 border-b dark:border-gray-700">
-                <TabButton tab="general" label="General" />
-                <TabButton tab="billing" label="Billing & Payments" />
-                <TabButton tab="digiflazz" label="Digiflazz" />
-                <TabButton tab="whatsapp" label="WhatsApp" />
-                <TabButton tab="email" label="Email" />
-                <TabButton tab="acs" label="ACS Server" />
-                <TabButton tab="olt" label="OLT / SNMP" />
-                <TabButton tab="gemini" label="Gemini AI" />
-                <TabButton tab="video" label="TV Playlist" />
-                <TabButton tab="apiKey" label="API Key" />
-                <TabButton tab="database" label="Database" />
-                <TabButton tab="update" label="Update App" />
+            <div className="sticky top-0 z-10 -mt-2 md:-mt-6 lg:-mt-2 -mx-2 md:-mx-6 lg:-mx-0 px-4 md:px-4 pt-3 pb-3 flex flex-wrap items-center justify-between gap-3 bg-white/95 dark:bg-[#111827]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 rounded-t-xl">
+                <div className="flex flex-wrap items-center gap-1.5">
+                    <TabButton tab="general" label="General" />
+                    <TabButton tab="billing" label="Billing & Payments" />
+                    <TabButton tab="digiflazz" label="Digiflazz" />
+                    <TabButton tab="whatsapp" label="WhatsApp" />
+                    <TabButton tab="email" label="Email" />
+                    <TabButton tab="acs" label="ACS Server" />
+                    <TabButton tab="olt" label="OLT / SNMP" />
+                    <TabButton tab="gemini" label="Gemini AI" />
+                    <TabButton tab="video" label="TV Playlist" />
+                    <TabButton tab="apiKey" label="API Key" />
+                    <TabButton tab="database" label="Database" />
+                    <TabButton tab="update" label="Update App" />
+                </div>
+
+                {!isLoading && (
+                    <button
+                        type="button"
+                        onClick={handleSave}
+                        disabled={isSaving}
+                        className="ml-auto shrink-0 inline-flex items-center justify-center rounded-lg bg-emerald-600 px-4 py-2 text-xs sm:text-sm text-white font-semibold shadow-saas-xs transition-colors hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                        {isSaving && (
+                            <svg className="animate-spin -ml-0.5 mr-2 h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                            </svg>
+                        )}
+                        {isSaving ? 'Saving...' : 'Save All Settings'}
+                    </button>
+                )}
             </div>
 
             <div>
@@ -661,21 +685,6 @@ const Settings: React.FC = () => {
                 <div className={`fixed top-20 right-8 border px-4 py-3 rounded-lg shadow-lg z-50 ${saveNotification.type === 'success' ? 'bg-green-100 border-green-400 text-green-700' : saveNotification.type === 'warning' ? 'bg-yellow-100 border-yellow-400 text-yellow-700' : 'bg-red-100 border-red-400 text-red-700'}`}>
                     <strong>{saveNotification.type.charAt(0).toUpperCase() + saveNotification.type.slice(1)}!</strong>
                     <span className="block sm:inline ml-2">{saveNotification.message}</span>
-                </div>
-            )}
-
-            {!isLoading && (
-                <div className="fixed z-30 bottom-20 left-3 sm:left-8 sm:bottom-10">
-                    <div className="flex justify-start rounded-xl border border-gray-200 bg-white/95 px-3 py-3 shadow-2xl backdrop-blur-sm dark:border-gray-700 dark:bg-gray-800/95">
-                        <button
-                            onClick={handleSave}
-                            disabled={isSaving}
-                            className="min-w-[200px] rounded-md bg-green-600 px-4 py-2 text-white font-semibold shadow-sm transition-colors hover:bg-green-700 disabled:bg-green-400 disabled:cursor-not-allowed flex items-center justify-center"
-                        >
-                            {isSaving && <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>}
-                            {isSaving ? 'Saving...' : 'Save All Settings'}
-                        </button>
-                    </div>
                 </div>
             )}
         </div>
