@@ -47,7 +47,7 @@ test('buildMinimalAcsDeviceCacheRow extracts PPPoE username and RX power from TR
     assert.equal(row.isOnline, 1);
 });
 
-test('buildMinimalAcsDeviceCacheRow extracts PPPoE username and RX power from VirtualParameters', () => {
+test('buildMinimalAcsDeviceCacheRow extracts PPPoE username and RX power from VirtualParameters (pppUsername & redaman)', () => {
     const device = {
         _id: 'HWTC88990011',
         _lastInform: new Date().toISOString(),
@@ -55,8 +55,8 @@ test('buildMinimalAcsDeviceCacheRow extracts PPPoE username and RX power from Vi
             _ProductClass: 'HG8245H5',
         },
         VirtualParameters: {
-            pppoeUsername: { _value: 'siti_fiber01' },
-            RXPower: { _value: -19.8 },
+            pppUsername: { _value: 'siti_fiber01' },
+            redaman: { _value: '-19.8' },
         },
     };
 

@@ -81,6 +81,7 @@ export const RX_POWER_PATHS = [
 ];
 
 export const PPPOE_USERNAME_PATHS = [ 
+    'VirtualParameters.pppUsername',
     'VirtualParameters.pppoeUsername',
     'VirtualParameters.PPPoEUsername',
     'VirtualParameters.pppoeUser',
@@ -90,6 +91,7 @@ export const PPPOE_USERNAME_PATHS = [
 ];
 
 export const EXTERNAL_IP_PATHS = [ 
+    'VirtualParameters.pppIP',
     'InternetGatewayDevice.WANDevice.*.WANConnectionDevice.*.WANPPPConnection.*.ExternalIPAddress', 
     'InternetGatewayDevice.WANDevice.*.WANConnectionDevice.*.WANIPConnection.*.ExternalIPAddress', 
     'Device.IP.Interface.*.IPv4Address.*.IPAddress' 

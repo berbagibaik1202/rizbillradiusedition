@@ -643,6 +643,7 @@ const extractPppoeUsernameFromDevice = (device) => {
     const vp = device?.VirtualParameters;
     if (vp && typeof vp === 'object') {
         usernames.push(
+            unwrapAcsScalar(vp.pppUsername),
             unwrapAcsScalar(vp.pppoeUsername),
             unwrapAcsScalar(vp.PPPoEUsername),
             unwrapAcsScalar(vp.pppoeUser),
@@ -1549,18 +1550,20 @@ export const runAcsSyncJob = async (jobId) => {
 
     const projection = ACS_SYNC_MINIMAL_PROJECTION;
     const liveSerialNumbers = new Set();
+    const onlineSerialNumbers = new Set();
     let processedCount = Number(job.processed_count || 0);
     let currentProgressPercent = Number(job.progress_percent || 0);
 
     try {
-    await fetchAllAcsDevices(acsSettings, projection, {
+        // Phase 1: Initial cache sync from ACS server (5% -> 40%)
+        await fetchAllAcsDevices(acsSettings, projection, {
             timeoutMs: ACS_SYNC_LIST_TIMEOUT,
             maxRetries: ACS_LIST_PAGE_RETRIES,
             limit: ACS_SYNC_PAGE_LIMIT,
             pagePauseMs: ACS_SYNC_PAGE_PAUSE_MS,
             collectAll: false,
             shouldStop: () => isAcsSyncJobCancelled(jobId),
-            onPage: async (devicesOnPage, { skip, pageCount }) => {
+            onPage: async (devicesOnPage, { pageCount }) => {
                 if (await isAcsSyncJobCancelled(jobId)) {
                     throw new Error(ACS_SYNC_CANCELLED_MESSAGE);
                 }
@@ -1569,21 +1572,30 @@ export const runAcsSyncJob = async (jobId) => {
                     return;
                 }
 
+                for (const dev of devicesOnPage) {
+                    if (!dev?._id) continue;
+                    const lastInform = parseAcsLastInform(dev._lastInform);
+                    if (lastInform && (Date.now() - lastInform.getTime() < 10 * 60 * 1000)) {
+                        onlineSerialNumbers.add(dev._id);
+                    }
+                }
+
                 const { processedCount: pageProcessed, serialNumbers } = await upsertAcsDevicesBatch(devicesOnPage, { minimal: true });
                 processedCount += pageProcessed;
                 serialNumbers.forEach((sn) => liveSerialNumbers.add(sn));
-                const progressPercent = estimateAcsSyncProgress({
+                const rawProgress = estimateAcsSyncProgress({
                     processedCount,
                     pageCount,
                     pageSize: devicesOnPage.length,
                 });
+                const progressPercent = Math.max(5, Math.min(40, Math.round(rawProgress * 0.4)));
                 currentProgressPercent = progressPercent;
 
-                if (pageCount % ACS_SYNC_PROGRESS_UPDATE_EVERY_PAGES === 0 || progressPercent >= 99) {
+                if (pageCount % ACS_SYNC_PROGRESS_UPDATE_EVERY_PAGES === 0 || progressPercent >= 40) {
                     await updateAcsSyncJob(jobId, {
                         processed_count: processedCount,
                         progress_percent: progressPercent,
-                        message: `Processed ${processedCount} device(s).`,
+                        message: `Fase 1/3: Memuat ${processedCount} perangkat dari ACS server...`,
                         updated_at: new Date(),
                     });
                 }
@@ -1603,7 +1615,95 @@ export const runAcsSyncJob = async (jobId) => {
             return;
         }
 
+        // Phase 2: Summon online ONTs so GenieACS fetches fresh RX Power & PPPoE Username (40% -> 80%)
+        const onlineIds = Array.from(onlineSerialNumbers);
+        let summonedCount = 0;
+        if (onlineIds.length > 0) {
+            currentProgressPercent = 42;
+            await updateAcsSyncJob(jobId, {
+                processed_count: processedCount,
+                progress_percent: currentProgressPercent,
+                message: `Fase 2/3: Summon ${onlineIds.length} ONT online untuk mengambil RX Power & PPPoE terbaru...`,
+                updated_at: new Date(),
+            });
+
+            summonedCount = await triggerBackgroundSummon(onlineIds, acsSettings, jobId, {
+                onBatchProgress: async (done, total) => {
+                    const pct = 42 + Math.round((done / Math.max(1, total)) * 38);
+                    currentProgressPercent = Math.min(80, pct);
+                    await updateAcsSyncJob(jobId, {
+                        processed_count: processedCount,
+                        progress_percent: currentProgressPercent,
+                        message: `Fase 2/3: Summon ONT online (${done}/${total}) untuk RX Power & PPPoE...`,
+                        updated_at: new Date(),
+                    });
+                },
+            });
+
+            if (await isAcsSyncJobCancelled(jobId)) {
+                await finalizeAcsSyncJob(jobId, ACS_SYNC_JOB_STATUSES.CANCELLED, {
+                    processed_count: processedCount,
+                    progress_percent: currentProgressPercent,
+                    message: ACS_SYNC_CANCELLED_MESSAGE,
+                });
+                return;
+            }
+
+            // Brief pause so final ONT inform values settle in GenieACS before re-fetching
+            await new Promise((resolve) => setTimeout(resolve, 2500));
+
+            // Phase 3: Re-fetch updated RX Power & PPPoE values from GenieACS (80% -> 96%)
+            currentProgressPercent = 82;
+            await updateAcsSyncJob(jobId, {
+                processed_count: processedCount,
+                progress_percent: currentProgressPercent,
+                message: 'Fase 3/3: Menyimpan data RX Power & PPPoE terbaru dari ACS server...',
+                updated_at: new Date(),
+            });
+
+            let refreshedCount = 0;
+            await fetchAllAcsDevices(acsSettings, projection, {
+                timeoutMs: ACS_SYNC_LIST_TIMEOUT,
+                maxRetries: ACS_LIST_PAGE_RETRIES,
+                limit: ACS_SYNC_PAGE_LIMIT,
+                pagePauseMs: ACS_SYNC_PAGE_PAUSE_MS,
+                collectAll: false,
+                shouldStop: () => isAcsSyncJobCancelled(jobId),
+                onPage: async (devicesOnPage, { pageCount }) => {
+                    if (await isAcsSyncJobCancelled(jobId)) {
+                        throw new Error(ACS_SYNC_CANCELLED_MESSAGE);
+                    }
+                    if (!Array.isArray(devicesOnPage) || devicesOnPage.length === 0) {
+                        return;
+                    }
+                    const { processedCount: pageProcessed, serialNumbers } = await upsertAcsDevicesBatch(devicesOnPage, { minimal: true });
+                    refreshedCount += pageProcessed;
+                    serialNumbers.forEach((sn) => liveSerialNumbers.add(sn));
+                    const pct = 82 + Math.min(14, Math.round((refreshedCount / Math.max(1, processedCount)) * 14));
+                    currentProgressPercent = pct;
+                    if (pageCount % ACS_SYNC_PROGRESS_UPDATE_EVERY_PAGES === 0 || pct >= 96) {
+                        await updateAcsSyncJob(jobId, {
+                            processed_count: processedCount,
+                            progress_percent: currentProgressPercent,
+                            message: `Fase 3/3: Memperbarui RX Power & PPPoE (${refreshedCount}/${processedCount})...`,
+                            updated_at: new Date(),
+                        });
+                    }
+                },
+            });
+        }
+
+        if (await isAcsSyncJobCancelled(jobId)) {
+            await finalizeAcsSyncJob(jobId, ACS_SYNC_JOB_STATUSES.CANCELLED, {
+                processed_count: processedCount,
+                progress_percent: currentProgressPercent,
+                message: ACS_SYNC_CANCELLED_MESSAGE,
+            });
+            return;
+        }
+
         await updateAcsSyncJob(jobId, {
+            progress_percent: 97,
             message: 'Cleaning up stale ACS cache entries...',
             updated_at: new Date(),
         });
@@ -1637,9 +1737,7 @@ export const runAcsSyncJob = async (jobId) => {
         await finalizeAcsSyncJob(jobId, ACS_SYNC_JOB_STATUSES.COMPLETED, {
             processed_count: processedCount,
             progress_percent: 100,
-            message: isLightweightRuntime
-                ? `Database synced with ${processedCount} device(s). Minimal sync mode is active.`
-                : `Database synced with ${processedCount} device(s) using minimal payload.`,
+            message: `Sinkronisasi selesai: ${processedCount} perangkat (${summonedCount} ONT online di-summon untuk RX Power & PPPoE).`,
         });
     } catch (error) {
         if (error.message === ACS_SYNC_CANCELLED_MESSAGE) {
@@ -1660,7 +1758,7 @@ export const runAcsSyncJob = async (jobId) => {
     }
 };
 
-const triggerBackgroundSummon = async (deviceIds, acsSettings, jobId = null) => {
+const triggerBackgroundSummon = async (deviceIds, acsSettings, jobId = null, options = {}) => {
     const headers = {};
     if (acsSettings.username && acsSettings.password) {
         headers["Authorization"] = "Basic " + Buffer.from(`${acsSettings.username}:${acsSettings.password}`).toString("base64");
@@ -1672,24 +1770,10 @@ const triggerBackgroundSummon = async (deviceIds, acsSettings, jobId = null) => 
         parameterNames: [
             "InternetGatewayDevice.DeviceInfo.SerialNumber",
             "Device.DeviceInfo.SerialNumber",
-            "InternetGatewayDevice.LANDevice.*.WLANConfiguration",
-             "InternetGatewayDevice.LANInterfaces.WLANConfiguration",
             "VirtualParameters.pppIP",
             "VirtualParameters.pppUsername",
-            "VirtualParameters.uptimeDevice",
-            "VirtualParameters.temp",
-            "VirtualParameters.MacAddress",
-            "VirtualParameters.PonMode",
             "VirtualParameters.redaman",
-            "VirtualParameters.WebSuperUser",
-            "VirtualParameters.PasswordSuperUser",
-            "VirtualParameters.softwareVersion",
-            "VirtualParameters.userconnected",
-            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID",
-            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.SSID",
-            "InternetGatewayDevice.ManagementServer.URL",
-            "InternetGatewayDevice.ManagementServer.Username",
-            "InternetGatewayDevice.ManagementServer.Password"
+            "VirtualParameters.RXPower",
         ] 
     };
 
@@ -1700,9 +1784,11 @@ const triggerBackgroundSummon = async (deviceIds, acsSettings, jobId = null) => 
 
     const BATCH_SIZE = parsePositiveInt(process.env.ACS_BACKGROUND_SUMMON_BATCH_SIZE, 10);
     const BATCH_DELAY_MS = parsePositiveInt(process.env.ACS_BACKGROUND_SUMMON_DELAY_MS, 100);
-    const REQUEST_TIMEOUT_MS = parsePositiveInt(process.env.ACS_BACKGROUND_SUMMON_REQUEST_TIMEOUT_MS, 12000);
+    const REQUEST_TIMEOUT_MS = parsePositiveInt(process.env.ACS_BACKGROUND_SUMMON_REQUEST_TIMEOUT_MS, 8000);
     let triggeredCount = 0;
+    let completedCount = 0;
     const ids = Array.isArray(deviceIds) ? deviceIds.filter(Boolean) : [];
+    const onBatchProgress = typeof options?.onBatchProgress === 'function' ? options.onBatchProgress : null;
 
     console.log(
         `[ACS Background] Starting summon for ${ids.length} device(s) with batchSize=${BATCH_SIZE}, delay=${BATCH_DELAY_MS}ms, timeout=${REQUEST_TIMEOUT_MS}ms.`
@@ -1738,6 +1824,11 @@ const triggerBackgroundSummon = async (deviceIds, acsSettings, jobId = null) => 
             }
         }));
 
+        completedCount = Math.min(ids.length, i + chunk.length);
+        if (onBatchProgress) {
+            await onBatchProgress(completedCount, ids.length);
+        }
+
         if (jobId && await isAcsSyncJobCancelled(jobId)) {
             throw new Error(ACS_SYNC_CANCELLED_MESSAGE);
         }
@@ -1746,7 +1837,8 @@ const triggerBackgroundSummon = async (deviceIds, acsSettings, jobId = null) => 
             await new Promise(resolve => setTimeout(resolve, BATCH_DELAY_MS));
         }
     }
-    console.log(`[ACS Background] Finished summoning. Sent commands to ${triggeredCount} devices.`);
+    console.log(`[ACS Background] Finished summoning. Sent commands to ${triggeredCount}/${ids.length} devices.`);
+    return triggeredCount;
 };
 
 
