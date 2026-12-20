@@ -80,18 +80,22 @@ async function mirrorDirectory(sourceDir, targetDir) {
 }
 
 function findReleaseWorktree() {
+    runGitOptional(['worktree', 'prune'], rootDir);
+    const expectedPath = path.join(rootDir, '.tmp-release-push');
     const output = runGit(['worktree', 'list', '--porcelain'], rootDir);
     const lines = output.split(/\r?\n/);
     let currentPath = '';
     let currentBranch = '';
+    let isPrunable = false;
 
     for (const line of lines) {
         if (!line) {
-            if (currentBranch === `refs/heads/${releaseBranch}` && currentPath) {
+            if (currentBranch === `refs/heads/${releaseBranch}` && currentPath && !isPrunable) {
                 return currentPath;
             }
             currentPath = '';
             currentBranch = '';
+            isPrunable = false;
             continue;
         }
 
@@ -102,14 +106,22 @@ function findReleaseWorktree() {
 
         if (line.startsWith('branch ')) {
             currentBranch = line.slice('branch '.length).trim();
+            continue;
+        }
+
+        if (line.startsWith('prunable')) {
+            isPrunable = true;
         }
     }
 
-    if (currentBranch === `refs/heads/${releaseBranch}` && currentPath) {
+    if (currentBranch === `refs/heads/${releaseBranch}` && currentPath && !isPrunable) {
         return currentPath;
     }
 
-    return '';
+    // Create a clean worktree inside the current repository
+    runGitOptional(['branch', '-f', releaseBranch, 'HEAD'], rootDir);
+    runGit(['worktree', 'add', '--force', expectedPath, releaseBranch], rootDir);
+    return expectedPath;
 }
 
 function getGitIdentity(cwd) {
