@@ -440,7 +440,11 @@ export const syncPackageToRadius = async (pkg, radiusSettingsOverride = null) =>
     const groupname = String(pkg.pppoeProfile || pkg.name || `PKG-${pkg.id}`).trim();
     if (!groupname) return null;
 
-    await rPool.query('DELETE FROM radgroupreply WHERE groupname = ?', [groupname]);
+    // Only update Mikrotik-Group and Mikrotik-Rate-Limit so Framed-Pool / Address-List set in PPPoE Profiles are preserved
+    await rPool.query(
+        "DELETE FROM radgroupreply WHERE groupname = ? AND attribute IN ('Mikrotik-Group', 'Mikrotik-Rate-Limit')",
+        [groupname]
+    );
 
     const attrs = [];
     if (pkg.pppoeProfile) {
@@ -841,14 +845,19 @@ export const listRadiusProfiles = async (radiusSettingsOverride = null) => {
                 rateLimit: '',
                 localAddress: '',
                 remoteAddress: '',
+                remoteAddressPool: '',
                 addressList: '',
+                mikrotikGroup: groupname,
             });
         }
         const profile = map.get(groupname);
         if (row.attribute === 'Mikrotik-Rate-Limit') profile.rateLimit = row.value || '';
-        else if (row.attribute === 'Framed-Pool') profile.remoteAddress = row.value || '';
-        else if (row.attribute === 'Mikrotik-Address-List') profile.addressList = row.value || '';
+        else if (row.attribute === 'Framed-Pool') {
+            profile.remoteAddress = row.value || '';
+            profile.remoteAddressPool = row.value || '';
+        } else if (row.attribute === 'Mikrotik-Address-List') profile.addressList = row.value || '';
         else if (row.attribute === 'Framed-IP-Address') profile.localAddress = row.value || '';
+        else if (row.attribute === 'Mikrotik-Group') profile.mikrotikGroup = row.value || groupname;
     }
     return Array.from(map.values());
 };
@@ -858,24 +867,28 @@ export const upsertRadiusProfile = async ({
     rateLimit = '',
     localAddress = '',
     remoteAddress = '',
+    remoteAddressPool = '',
     addressList = '',
     mikrotikGroup = '',
 }, radiusSettingsOverride = null) => {
     const groupname = String(name || '').trim();
     if (!groupname) throw new Error('Nama profile RADIUS wajib diisi.');
 
+    const resolvedPool = String(remoteAddressPool || remoteAddress || '').trim();
+    const resolvedGroup = String(mikrotikGroup || groupname).trim();
+
     const rPool = await getRadiusPool(radiusSettingsOverride);
     await rPool.query('DELETE FROM radgroupreply WHERE groupname = ?', [groupname]);
 
     const attrs = [];
-    if (mikrotikGroup || groupname) {
-        attrs.push({ attribute: 'Mikrotik-Group', op: ':=', value: String(mikrotikGroup || groupname).trim() });
+    if (resolvedGroup) {
+        attrs.push({ attribute: 'Mikrotik-Group', op: ':=', value: resolvedGroup });
     }
     if (String(rateLimit || '').trim()) {
         attrs.push({ attribute: 'Mikrotik-Rate-Limit', op: ':=', value: String(rateLimit).trim() });
     }
-    if (String(remoteAddress || '').trim()) {
-        attrs.push({ attribute: 'Framed-Pool', op: ':=', value: String(remoteAddress).trim() });
+    if (resolvedPool) {
+        attrs.push({ attribute: 'Framed-Pool', op: ':=', value: resolvedPool });
     }
     if (String(addressList || '').trim()) {
         attrs.push({ attribute: 'Mikrotik-Address-List', op: ':=', value: String(addressList).trim() });
@@ -896,8 +909,10 @@ export const upsertRadiusProfile = async ({
         name: groupname,
         rateLimit: String(rateLimit || '').trim(),
         localAddress: String(localAddress || '').trim(),
-        remoteAddress: String(remoteAddress || '').trim(),
+        remoteAddress: resolvedPool,
+        remoteAddressPool: resolvedPool,
         addressList: String(addressList || '').trim(),
+        mikrotikGroup: resolvedGroup,
     };
 };
 
