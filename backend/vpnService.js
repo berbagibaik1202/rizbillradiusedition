@@ -193,8 +193,11 @@ export const deleteVpnAccount = async (id) => {
     return { success: true };
 };
 
-export const generateVpnMikrotikScripts = (account, vpnConfig = {}) => {
+export const generateVpnMikrotikScripts = (account, vpnConfig = {}, options = {}) => {
     const cfg = normalizeVpnConfig(vpnConfig);
+    const extraAllowed = Array.isArray(options?.extraAllowedIps)
+        ? options.extraAllowedIps.map((s) => String(s || '').trim()).filter(Boolean)
+        : [];
     const serverAddr = cfg.serverAddress || '<IP-PUBLIC-VPS>';
     const ifaceName = `vpn-${String(account.name || 'radius').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 20)}`;
     const tunnelIp = account.tunnel_ip || '10.100.0.2';
@@ -223,26 +226,31 @@ export const generateVpnMikrotikScripts = (account, vpnConfig = {}) => {
 # atau gunakan perintah L2TP berikut sebagai alternatif:
 /interface l2tp-client add name="${ifaceName}" connect-to=${serverAddr} user="${account.username || 'vpnuser'}" password="${account.password || 'vpnpass'}" use-ipsec=yes ipsec-secret="${cfg.l2tpIpsecSecret || '<IPSEC-SECRET>'}" disabled=no comment="RizkiTechBill-VPN"
 `;
+        const allowedIpsExpr = Array.from(new Set([`${tunnelIp}/32`, ...extraAllowed])).join(',');
         const vpsCommand = `# ============================================================
-# Command Tambah Peer di VPS Host (${wgIface}) — ${account.name} (${tunnelIp})
+# Command Tambah Peer di VPS Host (${wgIface}) — ${account.name} (${tunnelIp})${extraAllowed.length > 0 ? ` | Extra: ${extraAllowed.join(', ')}` : ''}
 # ============================================================
 
-# 1. Aktifkan peer LIVE sekarang (tanpa restart WireGuard):
-sudo wg set ${wgIface} peer ${clientPub} allowed-ips ${tunnelIp}/32
+# 1. Izinkan port WireGuard & trafik masuk di interface ${wgIface} (UFW):
+sudo ufw allow ${wgPort}/udp
+sudo ufw allow in on ${wgIface}
 
-# 2. Simpan permanen ke /etc/wireguard/${wgIface}.conf (agar tetap aktif setelah reboot):
+# 2. Aktifkan peer LIVE sekarang (tanpa restart WireGuard):
+sudo wg set ${wgIface} peer ${clientPub} allowed-ips ${allowedIpsExpr}
+
+# 3. Simpan permanen ke /etc/wireguard/${wgIface}.conf (agar tetap aktif setelah reboot):
 sudo bash -c 'cat >> /etc/wireguard/${wgIface}.conf <<EOF
 
 # Router: ${account.name} (${tunnelIp})
 [Peer]
 PublicKey = ${clientPub}
-AllowedIPs = ${tunnelIp}/32
+AllowedIPs = ${allowedIpsExpr}
 EOF'
 
 # (Opsional) Jika suatu saat ingin menghapus peer ini dari ${wgIface}:
 # sudo wg set ${wgIface} peer ${clientPub} remove
 `;
-        return { ros6, ros7, vpsCommand, wgSetLine: `sudo wg set ${wgIface} peer ${clientPub} allowed-ips ${tunnelIp}/32` };
+        return { ros6, ros7, vpsCommand, wgSetLine: `sudo wg set ${wgIface} peer ${clientPub} allowed-ips ${allowedIpsExpr}` };
     }
 
     if (proto === 'l2tp') {
@@ -282,8 +290,11 @@ EOF'
     };
 };
 
-export const generateWireguardServerConfig = (accounts = [], vpnConfig = {}) => {
+export const generateWireguardServerConfig = (accounts = [], vpnConfig = {}, options = {}) => {
     const cfg = normalizeVpnConfig(vpnConfig);
+    const extraAllowed = Array.isArray(options?.extraAllowedIps)
+        ? options.extraAllowedIps.map((s) => String(s || '').trim()).filter(Boolean)
+        : [];
     const wgPeers = accounts.filter((a) => String(a.protocol).toLowerCase() === 'wireguard' && a.status === 'active' && a.wg_public_key);
     const cidrMatch = String(cfg.wireguardSubnet || '10.100.0.0/24').match(/\/(\d{1,2})$/);
     const cidr = cidrMatch ? cidrMatch[1] : '24';
@@ -312,23 +323,32 @@ export const generateWireguardServerConfig = (accounts = [], vpnConfig = {}) => 
     ];
 
     for (const peer of wgPeers) {
+        const peerAllowed = Array.from(new Set([`${peer.tunnel_ip}/32`, ...extraAllowed])).join(',');
         lines.push(`# Router: ${peer.name} (${peer.tunnel_ip})`);
         lines.push('[Peer]');
         lines.push(`PublicKey = ${peer.wg_public_key}`);
         if (peer.wg_preshared_key) {
             lines.push(`PresharedKey = ${peer.wg_preshared_key}`);
         }
-        lines.push(`AllowedIPs = ${peer.tunnel_ip}/32`);
+        lines.push(`AllowedIPs = ${peerAllowed}`);
         lines.push('');
     }
+
+    lines.push('# ============================================================');
+    lines.push(`# Firewall VPS (UFW) — wajib agar RADIUS & Soft Reminder bisa lewat ${wgIface}:`);
+    lines.push('# ============================================================');
+    lines.push(`sudo ufw allow ${cfg.wireguardPort || 51820}/udp`);
+    lines.push(`sudo ufw allow in on ${wgIface}`);
+    lines.push('');
 
     if (wgPeers.length > 0) {
         lines.push('# ============================================================');
         lines.push(`# Atau tambahkan peer LIVE ke ${wgIface} tanpa restart WireGuard host:`);
         lines.push('# ============================================================');
         for (const peer of wgPeers) {
+            const peerAllowed = Array.from(new Set([`${peer.tunnel_ip}/32`, ...extraAllowed])).join(',');
             lines.push(`# ${peer.name}`);
-            lines.push(`sudo wg set ${wgIface} peer ${peer.wg_public_key} allowed-ips ${peer.tunnel_ip}/32`);
+            lines.push(`sudo wg set ${wgIface} peer ${peer.wg_public_key} allowed-ips ${peerAllowed}`);
         }
         lines.push('');
     }

@@ -286,7 +286,10 @@ const App: React.FC = () => {
                 window.location.hash = loggedInAdmin.role === 'technician' ? 'technician/tasks' : 'admin';
             }
         } else if (loggedInCustomer) {
-            if (route !== 'portal') window.location.hash = 'portal';
+            const currentBaseRoute = window.location.hash.substring(1).split('/')[0];
+            if (route !== 'portal' && currentBaseRoute !== 'unpaid-reminder' && currentBaseRoute !== 'pay') {
+                window.location.hash = 'portal';
+            }
         } else {
             if (route === 'portal') window.location.hash = 'login';
         }
@@ -380,9 +383,11 @@ const App: React.FC = () => {
     }
   };
 
-  const mainClasses = (loggedInAdmin || (loggedInCustomer && route === 'portal'))
-    ? 'flex-1 flex overflow-hidden'
-    : 'container mx-auto flex-1';
+  const mainClasses = route === 'unpaid-reminder' || route === 'pay'
+    ? 'flex-1 overflow-y-auto'
+    : (loggedInAdmin || (loggedInCustomer && route === 'portal'))
+      ? 'flex-1 flex overflow-hidden'
+      : 'container mx-auto flex-1';
 
   const currentUser = loggedInAdmin || loggedInCustomer;
 

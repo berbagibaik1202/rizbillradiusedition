@@ -1,7 +1,28 @@
 import express from 'express';
 import vpnService from '../vpnService.js';
+import radiusService from '../radiusService.js';
+import { getSettings } from '../utils.js';
 
 const router = express.Router();
+
+const resolveExtraWgSubnets = async () => {
+    try {
+        const settings = await getSettings();
+        const cfg = radiusService.normalizeRadiusSettings(settings?.radius);
+        const poolName = String(cfg.softReminderPoolName || '').trim();
+        if (!poolName) return [];
+        const pools = await radiusService.listRadiusIpPools(cfg).catch(() => []);
+        const match = pools.find((p) => p.poolName === poolName);
+        if (!match?.startIp) return [];
+        const octets = String(match.startIp).split('.');
+        if (octets.length === 4) {
+            return [`${octets[0]}.${octets[1]}.${octets[2]}.0/24`];
+        }
+        return [];
+    } catch {
+        return [];
+    }
+};
 
 const requireAdmin = (req, res, next) => {
     if (req.user?.role !== 'admin') {
@@ -57,8 +78,11 @@ router.get('/accounts', async (req, res) => {
 router.post('/accounts', async (req, res) => {
     try {
         const account = await vpnService.createVpnAccount(req.body || {});
-        const config = await vpnService.getVpnConfig();
-        const scripts = vpnService.generateVpnMikrotikScripts(account, config);
+        const [config, extraAllowedIps] = await Promise.all([
+            vpnService.getVpnConfig(),
+            resolveExtraWgSubnets(),
+        ]);
+        const scripts = vpnService.generateVpnMikrotikScripts(account, config, { extraAllowedIps });
         res.status(201).json({
             success: true,
             account,
@@ -98,8 +122,11 @@ router.get('/accounts/:id/scripts', async (req, res) => {
         if (!account) {
             return res.status(404).json({ success: false, message: 'Akun VPN tidak ditemukan.' });
         }
-        const config = await vpnService.getVpnConfig();
-        const scripts = vpnService.generateVpnMikrotikScripts(account, config);
+        const [config, extraAllowedIps] = await Promise.all([
+            vpnService.getVpnConfig(),
+            resolveExtraWgSubnets(),
+        ]);
+        const scripts = vpnService.generateVpnMikrotikScripts(account, config, { extraAllowedIps });
         res.json({ success: true, account, ...scripts });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message || 'Gagal membuat script VPN.' });
@@ -109,11 +136,12 @@ router.get('/accounts/:id/scripts', async (req, res) => {
 // GET /api/vpn/server-config
 router.get('/server-config', async (req, res) => {
     try {
-        const [accounts, config] = await Promise.all([
+        const [accounts, config, extraAllowedIps] = await Promise.all([
             vpnService.listVpnAccounts(),
             vpnService.getVpnConfig(),
+            resolveExtraWgSubnets(),
         ]);
-        const serverConfig = vpnService.generateWireguardServerConfig(accounts, config);
+        const serverConfig = vpnService.generateWireguardServerConfig(accounts, config, { extraAllowedIps });
         res.json({ success: true, serverConfig });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message || 'Gagal membuat konfigurasi server WireGuard.' });
