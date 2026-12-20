@@ -24,6 +24,7 @@ export const defaultSettings = {
     vpn: {
         serverAddress: '',
         defaultProtocol: 'wireguard',
+        wireguardInterface: 'wg1',
         wireguardPort: 51820,
         wireguardPublicKey: '',
         wireguardSubnet: '10.100.0.0/24',

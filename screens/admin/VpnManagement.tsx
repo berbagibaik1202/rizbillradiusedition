@@ -5,6 +5,7 @@ import { fetchWithAuth } from '~/components/api';
 interface VpnServerConfig {
     serverAddress: string;
     defaultProtocol: 'wireguard' | 'l2tp' | 'pptp' | 'openvpn';
+    wireguardInterface: string;
     wireguardPort: number;
     wireguardPublicKey: string;
     wireguardSubnet: string;
@@ -31,6 +32,7 @@ interface VpnAccount {
 const DEFAULT_CONFIG: VpnServerConfig = {
     serverAddress: '',
     defaultProtocol: 'wireguard',
+    wireguardInterface: 'wg1',
     wireguardPort: 51820,
     wireguardPublicKey: '',
     wireguardSubnet: '10.100.0.0/24',
@@ -66,8 +68,9 @@ const VpnManagement: React.FC = () => {
         title: string;
         ros6: string;
         ros7: string;
+        vpsCommand?: string;
     } | null>(null);
-    const [scriptVersion, setScriptVersion] = useState<'ros7' | 'ros6'>('ros7');
+    const [scriptVersion, setScriptVersion] = useState<'ros7' | 'ros6' | 'vps'>('ros7');
     const [copied, setCopied] = useState(false);
 
     const [wgServerConfig, setWgServerConfig] = useState('');
@@ -163,6 +166,7 @@ const VpnManagement: React.FC = () => {
                     title: `${data.account.name} (${data.account.protocol.toUpperCase()} — ${data.account.tunnel_ip})`,
                     ros6: data.scripts.ros6,
                     ros7: data.scripts.ros7,
+                    vpsCommand: data.scripts.vpsCommand || '',
                 });
                 setScriptVersion('ros7');
             }
@@ -230,6 +234,7 @@ const VpnManagement: React.FC = () => {
                 title: `${account.name} (${account.protocol.toUpperCase()} — ${account.tunnel_ip})`,
                 ros6: data.ros6,
                 ros7: data.ros7,
+                vpsCommand: data.vpsCommand || '',
             });
             setScriptVersion('ros7');
         } catch (err: any) {
@@ -485,12 +490,31 @@ const VpnManagement: React.FC = () => {
                                         >
                                             RouterOS v6
                                         </button>
+                                        {scriptModal.vpsCommand && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setScriptVersion('vps')}
+                                                className={`px-3 py-1.5 rounded-md text-xs font-semibold ${
+                                                    scriptVersion === 'vps'
+                                                        ? 'bg-amber-600 text-white'
+                                                        : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300'
+                                                }`}
+                                            >
+                                                Command VPS ({config.wireguardInterface || 'wg1'})
+                                            </button>
+                                        )}
                                     </div>
                                     <div className="flex gap-2">
                                         <button
                                             type="button"
                                             onClick={() =>
-                                                copyText(scriptVersion === 'ros6' ? scriptModal.ros6 : scriptModal.ros7)
+                                                copyText(
+                                                    scriptVersion === 'vps'
+                                                        ? (scriptModal.vpsCommand || '')
+                                                        : scriptVersion === 'ros6'
+                                                            ? scriptModal.ros6
+                                                            : scriptModal.ros7
+                                                )
                                             }
                                             className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-md text-xs font-semibold"
                                         >
@@ -506,7 +530,11 @@ const VpnManagement: React.FC = () => {
                                     </div>
                                 </div>
                                 <pre className="p-3.5 rounded-lg bg-gray-900 text-green-300 text-xs max-h-96 overflow-auto font-mono whitespace-pre-wrap">
-                                    {scriptVersion === 'ros6' ? scriptModal.ros6 : scriptModal.ros7}
+                                    {scriptVersion === 'vps'
+                                        ? (scriptModal.vpsCommand || '')
+                                        : scriptVersion === 'ros6'
+                                            ? scriptModal.ros6
+                                            : scriptModal.ros7}
                                 </pre>
                             </div>
                         </Card>
@@ -560,6 +588,24 @@ const VpnManagement: React.FC = () => {
                                                     >
                                                         Script ROS 6/7
                                                     </button>
+                                                    {acc.protocol === 'wireguard' && acc.wg_public_key && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                const iface = config.wireguardInterface || 'wg1';
+                                                                const cmd = `sudo wg set ${iface} peer ${acc.wg_public_key} allowed-ips ${acc.tunnel_ip}/32`;
+                                                                void copyText(cmd);
+                                                                setStatusMessage({
+                                                                    type: 'success',
+                                                                    text: `Command VPS tersalin: ${cmd}`,
+                                                                });
+                                                            }}
+                                                            className="px-2.5 py-1 bg-sky-600 hover:bg-sky-700 text-white rounded text-xs font-semibold"
+                                                            title={`Copy: sudo wg set ${config.wireguardInterface || 'wg1'} peer ...`}
+                                                        >
+                                                            Copy wg set
+                                                        </button>
+                                                    )}
                                                     <button
                                                         type="button"
                                                         disabled={isBusy === `nas-${acc.id}`}
@@ -633,6 +679,16 @@ const VpnManagement: React.FC = () => {
                                         <option value="pptp">PPTP</option>
                                         <option value="openvpn">OpenVPN</option>
                                     </select>
+                                </div>
+                                <div>
+                                    <label className={labelClasses}>Interface WireGuard Server VPS</label>
+                                    <input
+                                        type="text"
+                                        placeholder="contoh: wg1 atau wg0"
+                                        value={config.wireguardInterface || 'wg1'}
+                                        onChange={(e) => setConfig({ ...config, wireguardInterface: e.target.value })}
+                                        className={`${inputClasses} font-mono`}
+                                    />
                                 </div>
                                 <div>
                                     <label className={labelClasses}>WireGuard Port (UDP)</label>

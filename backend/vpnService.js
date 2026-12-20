@@ -6,6 +6,7 @@ import radiusService from './radiusService.js';
 export const DEFAULT_VPN_CONFIG = {
     serverAddress: '',
     defaultProtocol: 'wireguard', // 'wireguard' | 'l2tp' | 'pptp' | 'openvpn'
+    wireguardInterface: 'wg1',
     wireguardPort: 51820,
     wireguardPublicKey: '',
     wireguardSubnet: '10.100.0.0/24',
@@ -18,9 +19,11 @@ export const normalizeVpnConfig = (raw = {}) => {
     const protocol = ['wireguard', 'l2tp', 'pptp', 'openvpn'].includes(String(raw?.defaultProtocol || '').toLowerCase())
         ? String(raw.defaultProtocol).toLowerCase()
         : 'wireguard';
+    const rawIface = String(raw?.wireguardInterface || 'wg1').trim().replace(/[^a-zA-Z0-9_-]/g, '');
     return {
         serverAddress: String(raw?.serverAddress || '').trim(),
         defaultProtocol: protocol,
+        wireguardInterface: rawIface || 'wg1',
         wireguardPort: Number(raw?.wireguardPort || 51820) || 51820,
         wireguardPublicKey: String(raw?.wireguardPublicKey || '').trim(),
         wireguardSubnet: String(raw?.wireguardSubnet || '10.100.0.0/24').trim() || '10.100.0.0/24',
@@ -200,8 +203,10 @@ export const generateVpnMikrotikScripts = (account, vpnConfig = {}) => {
 
     if (proto === 'wireguard') {
         const wgPort = cfg.wireguardPort || 51820;
+        const wgIface = cfg.wireguardInterface || 'wg1';
         const serverPub = cfg.wireguardPublicKey || '<SERVER-WG-PUBLIC-KEY>';
         const clientPriv = account.wg_private_key || '<CLIENT-WG-PRIVATE-KEY>';
+        const clientPub = account.wg_public_key || '<CLIENT-WG-PUBLIC-KEY>';
         const ros7 = `# ============================================================
 # VPN WireGuard Client — RouterOS v7 (${account.name})
 # Tunnel IP: ${tunnelIp} -> Server Gateway: ${gatewayIp}
@@ -218,7 +223,26 @@ export const generateVpnMikrotikScripts = (account, vpnConfig = {}) => {
 # atau gunakan perintah L2TP berikut sebagai alternatif:
 /interface l2tp-client add name="${ifaceName}" connect-to=${serverAddr} user="${account.username || 'vpnuser'}" password="${account.password || 'vpnpass'}" use-ipsec=yes ipsec-secret="${cfg.l2tpIpsecSecret || '<IPSEC-SECRET>'}" disabled=no comment="RizkiTechBill-VPN"
 `;
-        return { ros6, ros7 };
+        const vpsCommand = `# ============================================================
+# Command Tambah Peer di VPS Host (${wgIface}) — ${account.name} (${tunnelIp})
+# ============================================================
+
+# 1. Aktifkan peer LIVE sekarang (tanpa restart WireGuard):
+sudo wg set ${wgIface} peer ${clientPub} allowed-ips ${tunnelIp}/32
+
+# 2. Simpan permanen ke /etc/wireguard/${wgIface}.conf (agar tetap aktif setelah reboot):
+sudo bash -c 'cat >> /etc/wireguard/${wgIface}.conf <<EOF
+
+# Router: ${account.name} (${tunnelIp})
+[Peer]
+PublicKey = ${clientPub}
+AllowedIPs = ${tunnelIp}/32
+EOF'
+
+# (Opsional) Jika suatu saat ingin menghapus peer ini dari ${wgIface}:
+# sudo wg set ${wgIface} peer ${clientPub} remove
+`;
+        return { ros6, ros7, vpsCommand, wgSetLine: `sudo wg set ${wgIface} peer ${clientPub} allowed-ips ${tunnelIp}/32` };
     }
 
     if (proto === 'l2tp') {
@@ -272,10 +296,11 @@ export const generateWireguardServerConfig = (accounts = [], vpnConfig = {}) => 
     }
     if (!gatewayIp) gatewayIp = '10.100.0.1';
 
+    const wgIface = cfg.wireguardInterface || 'wg1';
     const lines = [
         '# ============================================================',
-        '# Konfigurasi WireGuard Server (/etc/wireguard/wg0.conf) di VPS',
-        '# Jika wg0.conf sudah ada di host, cukup copy blok [Peer] di bawah',
+        `# Konfigurasi WireGuard Server (/etc/wireguard/${wgIface}.conf) di VPS`,
+        `# Jika ${wgIface}.conf sudah ada di host, cukup copy blok [Peer] di bawah`,
         '# atau jalankan perintah "sudo wg set ..." di bagian paling bawah.',
         '# ============================================================',
         '[Interface]',
@@ -299,11 +324,11 @@ export const generateWireguardServerConfig = (accounts = [], vpnConfig = {}) => 
 
     if (wgPeers.length > 0) {
         lines.push('# ============================================================');
-        lines.push('# Atau tambahkan peer LIVE tanpa restart WireGuard host:');
+        lines.push(`# Atau tambahkan peer LIVE ke ${wgIface} tanpa restart WireGuard host:`);
         lines.push('# ============================================================');
         for (const peer of wgPeers) {
             lines.push(`# ${peer.name}`);
-            lines.push(`sudo wg set wg0 peer ${peer.wg_public_key} allowed-ips ${peer.tunnel_ip}/32`);
+            lines.push(`sudo wg set ${wgIface} peer ${peer.wg_public_key} allowed-ips ${peer.tunnel_ip}/32`);
         }
         lines.push('');
     }
