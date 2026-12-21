@@ -1377,7 +1377,7 @@ export const generateMikrotikRadiusScript = ({
         if (isFullUrl) {
             const proxyRedirectRule = isV6
                 ? `/ip proxy access add action=deny redirect-to="${isolirUrlV6}" comment="REDIRECT-ISOLIR-URL"`
-                : `/ip proxy access add action=redirect action-data="${isolirUrlV7}" comment="REDIRECT-ISOLIR-URL"`;
+                : `/ip proxy access add action=redirect action-data="${isolirUrlV6}" comment="REDIRECT-ISOLIR-URL"`;
             return `# 6. Web Proxy & Firewall Redirect Halaman Isolir (${versionLabel} — URL Redirect)
 /ip proxy set enabled=yes port=8080
 /ip proxy access add dst-host=${isolirHostOnly} action=allow comment="ALLOW-ISOLIR-HOST"
@@ -1473,18 +1473,16 @@ export const generateMikrotikSoftReminderScript = ({
     const rawUrl = String(reminderUrl || 'https://billing.domainanda.com/#unpaid-reminder').trim();
 
     let reminderHost = 'billing.domainanda.com';
-    let urlV7 = rawUrl;
-    let urlV6 = rawUrl.replace(/^https?:\/\//i, '');
+    let urlNoScheme = rawUrl.replace(/^https?:\/\//i, '');
     try {
         const parsed = new URL(/^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`);
         reminderHost = parsed.hostname;
-        urlV7 = parsed.toString();
-        urlV6 = `${parsed.host}${parsed.pathname}${parsed.search}${parsed.hash}`;
+        urlNoScheme = `${parsed.host}${parsed.pathname}${parsed.search}${parsed.hash}`;
     } catch (_) {}
 
     const proxyRule = isV6
-        ? `/ip proxy access add action=deny redirect-to="${urlV6}" comment="SOFT-REMINDER-REDIRECT"`
-        : `/ip proxy access add action=redirect action-data="${urlV7}" comment="SOFT-REMINDER-REDIRECT"`;
+        ? `/ip proxy access add action=deny redirect-to="${urlNoScheme}" comment="SOFT-REMINDER-REDIRECT"`
+        : `/ip proxy access add action=redirect action-data="${urlNoScheme}" comment="SOFT-REMINDER-REDIRECT"`;
 
     return `# ============================================================
 # Soft Reminder (Unpaid Pre-Due) — MikroTik RouterOS ${isV6 ? 'v6' : 'v7'}
