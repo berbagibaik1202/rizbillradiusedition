@@ -84,9 +84,21 @@ ln -sf "${RADDB}/mods-available/sqlippool" "${RADDB}/mods-enabled/sqlippool"
 for site in "${RADDB}/sites-available/default" "${RADDB}/sites-available/inner-tunnel"; do
     if [ -f "$site" ]; then
         sed -i 's/^\s*-sql$/\tsql/g' "$site"
-        sed -i 's/^\s*#\s*sqlippool\s*$/\tsqlippool/g' "$site"
     fi
 done
+
+# Explicitly inject sqlippool into accounting {} and post-auth {} of sites-available/default
+if [ -f "${RADDB}/sites-available/default" ]; then
+    if ! grep -qE '^\s*sqlippool\s*$' "${RADDB}/sites-available/default"; then
+        awk '
+            /^accounting[[:space:]]*\{/ { print; print "\tsqlippool"; next }
+            /^post-auth[[:space:]]*\{/ { print; print "\tsqlippool"; next }
+            { print }
+        ' "${RADDB}/sites-available/default" > "${RADDB}/sites-available/default.tmp" && \
+        mv "${RADDB}/sites-available/default.tmp" "${RADDB}/sites-available/default"
+        echo "[FreeRADIUS] Enabled sqlippool in default virtual server (accounting & post-auth)."
+    fi
+fi
 
 echo "[FreeRADIUS] Waiting for MariaDB at ${DB_HOST}:${DB_PORT}..."
 for i in $(seq 1 30); do
@@ -210,7 +222,7 @@ CREATE TABLE IF NOT EXISTS radippool (
     nasipaddress VARCHAR(15) NOT NULL DEFAULT '',
     calledstationid VARCHAR(30) NOT NULL DEFAULT '',
     callingstationid VARCHAR(30) NOT NULL DEFAULT '',
-    expiry_time DATETIME NULL DEFAULT NULL,
+    expiry_time DATETIME NULL DEFAULT '1970-01-01 00:00:01',
     username VARCHAR(64) NOT NULL DEFAULT '',
     pool_key VARCHAR(30) NOT NULL DEFAULT '',
     PRIMARY KEY (id),
@@ -218,6 +230,7 @@ CREATE TABLE IF NOT EXISTS radippool (
     KEY framedipaddress (framedipaddress),
     KEY radippool_nasip_poolkey_ipaddress (nasipaddress, pool_key, framedipaddress)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+UPDATE radippool SET expiry_time = '1970-01-01 00:00:01' WHERE expiry_time IS NULL;
 SQL
 
 # Resolve binary across Alpine (/usr/sbin/radiusd, /opt/sbin/radiusd) and Debian (/usr/sbin/freeradius)

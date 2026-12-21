@@ -1063,7 +1063,7 @@ export const createRadiusIpPool = async ({ poolName, startIp, endIp, replace = f
     const CHUNK_SIZE = 500;
     for (let i = 0; i < ips.length; i += CHUNK_SIZE) {
         const chunk = ips.slice(i, i + CHUNK_SIZE);
-        const placeholders = chunk.map(() => '(?, ?, "", "", "", NULL, "", "")').join(', ');
+        const placeholders = chunk.map(() => "(?, ?, '', '', '', '1970-01-01 00:00:01', '', '')").join(', ');
         const params = [];
         for (const ip of chunk) {
             params.push(cleanName, ip);
@@ -1101,7 +1101,7 @@ export const releaseRadiusIpPoolLeases = async (poolName, radiusSettingsOverride
     await ensureRadippoolTable(rPool);
     const [res] = await rPool.query(
         `UPDATE radippool
-         SET expiry_time = NULL, username = '', nasipaddress = '', calledstationid = '', callingstationid = '', pool_key = ''
+         SET expiry_time = '1970-01-01 00:00:01', username = '', nasipaddress = '', calledstationid = '', callingstationid = '', pool_key = ''
          WHERE pool_name = ?`,
         [cleanName]
     );
