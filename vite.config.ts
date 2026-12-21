@@ -14,6 +14,7 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,ico,png,svg,json,webmanifest}'],
         globIgnores: ['**/pwaicon.svg'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//],
       },
       includeAssets: ['/pwa-192.png', '/pwa-512.png'],
       manifest: {
