@@ -89,15 +89,16 @@ done
 
 # Explicitly inject sqlippool into accounting {} and post-auth {} of sites-available/default
 if [ -f "${RADDB}/sites-available/default" ]; then
-    if ! grep -qE '^\s*sqlippool\s*$' "${RADDB}/sites-available/default"; then
+    if ! grep -qE '^[[:space:]]*sqlippool[[:space:]]*$' "${RADDB}/sites-available/default"; then
         awk '
-            /^accounting[[:space:]]*\{/ { print; print "\tsqlippool"; next }
-            /^post-auth[[:space:]]*\{/ { print; print "\tsqlippool"; next }
+            /^[[:space:]]*accounting[[:space:]]*\{/ { print; print "\t\tsqlippool"; next }
+            /^[[:space:]]*post-auth[[:space:]]*\{/ { print; print "\t\tsqlippool"; next }
             { print }
         ' "${RADDB}/sites-available/default" > "${RADDB}/sites-available/default.tmp" && \
         mv "${RADDB}/sites-available/default.tmp" "${RADDB}/sites-available/default"
-        echo "[FreeRADIUS] Enabled sqlippool in default virtual server (accounting & post-auth)."
     fi
+    echo "[FreeRADIUS] sqlippool lines in default virtual server:"
+    grep -nE '^[[:space:]]*sqlippool[[:space:]]*$' "${RADDB}/sites-available/default" || echo "[FreeRADIUS] WARNING: sqlippool not found in default virtual server!"
 fi
 
 echo "[FreeRADIUS] Waiting for MariaDB at ${DB_HOST}:${DB_PORT}..."
