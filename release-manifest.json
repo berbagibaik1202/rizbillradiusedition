@@ -1,0 +1,23 @@
+{
+  "appVersion": "build-c5b182b2238b",
+  "gitCommit": "c5b182b2238b",
+  "gitBranch": "main",
+  "builtAt": "2026-12-26T17:03:24.507Z",
+  "sourceDir": "E:\\APLIKASI\\rizkitechbill\\radius-edition\\dist",
+  "releaseDir": "E:\\APLIKASI\\rizkitechbill\\radius-edition\\release",
+  "copiedRootFiles": [
+    "package.json",
+    "package-lock.json",
+    "server.js",
+    "pwa-192.png",
+    "pwa-512.png",
+    "install-vps.sh",
+    "docker-entrypoint.js",
+    "docker-compose.vps.yml",
+    "Dockerfile.updater",
+    "docker.env.example",
+    "scripts/docker-healthwatch.sh"
+  ],
+  "dockerfile": "Dockerfile",
+  "note": "Release folder contains flattened dist output plus deployment files outside dist."
+}
